@@ -73,7 +73,9 @@ public sealed class DateTypesTests
     public void TimetzOutTimetzadt_FormatsOffsetWithTwoDigitHours()
     {
         Assert.Equal("12:34:56+05:30", DateTypes.TimetzOutTimetzadt(new TimeSpan(12, 34, 56), -19_800));
-        Assert.Equal("00:00:00-00", DateTypes.TimetzOutTimetzadt(TimeSpan.Zero, 0));
+        // A stored zero zone is the canonical +00: Netezza normalises -00 to
+        // +00, so there is no minus-zero to render.
+        Assert.Equal("00:00:00+00", DateTypes.TimetzOutTimetzadt(TimeSpan.Zero, 0));
         Assert.Equal("23:59:59.999999-01", DateTypes.TimetzOutTimetzadt(new TimeSpan(0, 23, 59, 59, 999).Add(TimeSpan.FromTicks(9999)), 3_600));
     }
 

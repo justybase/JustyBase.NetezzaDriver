@@ -2,6 +2,19 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## Unreleased
+
+### Fixed
+
+- `TIMETZ` with a stored zero zone rendered as `-00`. Netezza normalises
+  `-00` to `+00` (`'12:34:56-00'::TIMETZ = '12:34:56+00'::TIMETZ` is true),
+  so a zero zone now renders as `+00`. Every other offset was already
+  correct.
+
+### Tests
+
+- `DateTypesTests` and `WireReplayTests` now pin `+00` for a zero zone.
+
 ## 1.12.3
 
 ### Changed

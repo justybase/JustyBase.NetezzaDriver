@@ -15,8 +15,13 @@ internal static class DateTypes
     //[SkipLocalsInit]
     internal static string TimetzOutTimetzadt(TimeSpan timeSpanVal, int timetzZone)
     {
+        // The wire stores the zone as seconds *west* of UTC, so the displayed
+        // sign is the opposite of the stored one. A stored zero is the
+        // canonical `+00`: Netezza normalises `-00` to `+00`
+        // (`'12:34:56-00'::TIMETZ = '12:34:56+00'::TIMETZ` is true), so there
+        // is no minus-zero to preserve. A previous version emitted `-00`.
         var timeSpanTimeZone = TimeSpan.FromSeconds(-timetzZone);
-        char tzSign = timetzZone < 0 ? '+' : '-';
+        char tzSign = timetzZone > 0 ? '-' : '+';
 
         Span<char> chars = stackalloc char[32];
         string timeText = FormatClock(timeSpanVal);

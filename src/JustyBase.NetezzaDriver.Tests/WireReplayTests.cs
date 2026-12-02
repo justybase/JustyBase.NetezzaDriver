@@ -244,7 +244,7 @@ public sealed class WireReplayTests
                 Assert.Equal("9999-12-31", Date(row[1]));
                 Assert.Equal("9999-12-31 23:59:59.999999", Timestamp(row[2]));
                 Assert.Equal("23:59:59.999999", Time(row[3]));
-                Assert.Equal("00:00:00-00", Text(row[4]));
+                Assert.Equal("00:00:00+00", Text(row[4]));
                 Assert.Equal("1 year 2 mons 3 days 04:05:06.789012", Text(row[5]));
             });
 
