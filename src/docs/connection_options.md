@@ -25,6 +25,7 @@ other driver for its complete vocabulary; for example, Java also accepts
 | `SslCertFilePath` | none | PEM bundle of trusted CA certificates. This is **not** a client certificate. Aliases: `SslCerFilePath`, `Ssl_Cert`, `SslCert`. |
 | `RejectUnauthorized` | `true`, except `require` where it defaults to `false` | Overrides certificate validation for `disable`, `prefer` and `require`. It cannot weaken `verify-ca` or `verify-full`. |
 | `CharVarcharEncoding` | `latin1` | Encoding of DBOS `CHAR`/`VARCHAR` values: `latin1` or `utf8`. |
+| `SendClientOsUser` | `true` | Whether the local OS account is disclosed to the appliance (it surfaces as `_V_SESSION.CLIENT_OS_USERNAME`). Set `false` where the account name must not leave the machine. |
 | `SecurityLevel` | none | Legacy TLS spelling. It is mutually exclusive with `SslMode`. |
 
 `SslMode` and `SecurityLevel` cannot appear in the same connection string. That

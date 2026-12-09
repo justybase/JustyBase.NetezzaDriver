@@ -22,7 +22,7 @@ column to `NUMERIC(38,s)`. Use `GetString` for exact wide values, or
 
 | Netezza type | CLR type | Notes |
 |---|---|---|
-| `CHAR`, `VARCHAR` | `string` | DBOS decoding uses `CharVarcharEncoding`; DBOS `CHAR` blank padding is removed. |
+| `CHAR`, `VARCHAR` | `string` | DBOS decoding uses `CharVarcharEncoding`; DBOS `CHAR` blank padding is part of the value and is preserved verbatim. |
 | `NCHAR`, `NVARCHAR` | `string` | Always UTF-8. |
 | `TEXT`, `NAME`, `CSTRING`, JSON/geometry | `string` | UTF-8 on the text protocol path. |
 | `VARBINARY`, `BYTEA` | `byte[]` | Binary copy of the value. |

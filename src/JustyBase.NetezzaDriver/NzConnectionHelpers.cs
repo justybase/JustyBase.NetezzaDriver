@@ -1,5 +1,4 @@
 using JustyBase.NetezzaDriver.StringPool;
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
@@ -11,10 +10,12 @@ internal static class NzConnectionHelpers
     //add pooling ? 
     internal static string TextRecv(byte[] data, int offset, int length, Sylvan? sp)
     {
+        // Clamping is deliberate: a caller asking for more bytes than the buffer
+        // holds gets the rest of the buffer rather than an exception. Pinned by
+        // TextRecv_ClampsLengthToTheAvailableBuffer.
         if (length + offset > data.Length)
         {
             length = data.Length - offset;
-            Debug.Assert(false);
         }
 
         if (sp is not null)
@@ -181,11 +182,9 @@ internal static class NzConnectionHelpers
 
     /// <summary>
     /// Receives UUID from data stream
-    /// TODO 
     /// </summary>
     internal static Guid UuidRecvTyped(byte[] data, int offset, int length)
     {
-        Debug.Assert(false);
         if (length != 16)
         {
             throw new ArgumentException("UUID must be exactly 16 bytes");

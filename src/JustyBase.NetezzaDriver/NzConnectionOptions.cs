@@ -15,6 +15,8 @@ internal static class NzOptionParser
         ["RejectUnauthorized", "Reject_Unauthorized"];
     internal static readonly string[] CharVarcharEncodingKeys =
         ["CharVarcharEncoding", "CharVarCharEncoding", "Char_Varchar_Encoding", "CharVarEncoding"];
+    internal static readonly string[] SendClientOsUserKeys =
+        ["SendClientOsUser", "Send_Client_Os_User", "ClientOsUser", "Client_Os_User"];
 
     public static bool TryParseSslMode(string? value, out SslMode mode)
     {
@@ -128,7 +130,6 @@ internal sealed record NzConnectionSettings(
     string? Database,
     int? Port,
     int? Timeout,
-    bool Pooling,
     int MinPoolSize,
     int MaxPoolSize,
     int ConnectionIdleTimeout,
@@ -139,4 +140,5 @@ internal sealed record NzConnectionSettings(
     SecurityLevelCode? SecurityLevel,
     string? SslCertFilePath,
     bool? RejectUnauthorized,
-    CharEncoding CharVarcharEncoding);
+    CharEncoding CharVarcharEncoding,
+    bool SendClientOsUser);

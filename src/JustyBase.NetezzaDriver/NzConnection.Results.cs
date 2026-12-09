@@ -510,11 +510,11 @@ public sealed partial class NzConnection
 
                 case NzTypeChar:
                     {
-                        // CHAR is blank-padded in the binary row format. The
-                        // shared wire corpus (and the Rust/Node/Python drivers)
-                        // expose the logical value without the padding.
-                        string value = GetStandardString(curField, fieldDataP.Slice(0, fldlen), _charVarcharEncodingImpl)
-                            .TrimEnd(' ');
+                        // CHAR is blank-padded in the binary row format and the
+                        // padding is part of the value. Do not trim: Python and
+                        // Java return all fldlen characters, and trimming here
+                        // made the same table column differ between drivers.
+                        string value = GetStandardString(curField, fieldDataP.Slice(0, fldlen), _charVarcharEncodingImpl);
                         rowValue.typeCode = TypeCodeEx.String;
                         rowValue.stringValue = value;
                         if (logDebug) _logger?.LogDebug("field={Field}, datatype=CHAR, value={Value}", curField + 1, value);
@@ -775,10 +775,9 @@ public sealed partial class NzConnection
 
             case NzTypeChar:
                 {
-                    // See the synchronous decoder: CHAR padding is not part of
-                    // the logical value.
-                    string value = GetStandardString(curField, fieldDataP.Slice(0, fldlen), _charVarcharEncodingImpl)
-                        .TrimEnd(' ');
+                    // See the synchronous decoder: CHAR padding is part of the
+                    // value, so it is preserved verbatim.
+                    string value = GetStandardString(curField, fieldDataP.Slice(0, fldlen), _charVarcharEncodingImpl);
                     rowValue.typeCode = TypeCodeEx.String;
                     rowValue.stringValue = value;
                     if (logDebug) _logger?.LogDebug("field={Field}, datatype=CHAR, value={Value}", curField + 1, value);

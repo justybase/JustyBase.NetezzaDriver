@@ -211,4 +211,78 @@ public sealed class ConnectionOptionsTests
         Assert.False(zero.RejectUnauthorized);
         Assert.True(one.RejectUnauthorized);
     }
+
+    [Fact]
+    public void SendClientOsUser_DefaultsToTrue()
+    {
+        // Historical behaviour is preserved: the driver always disclosed the
+        // local account, so opting out has to be explicit.
+        using var connection = new NzConnection(BaseConnectionString);
+
+        Assert.True(connection.SendClientOsUser);
+        Assert.True(new NzConnectionStringBuilder().SendClientOsUser);
+    }
+
+    [Theory]
+    [InlineData("SendClientOsUser=false")]
+    [InlineData("sendclientosuser=False")]
+    [InlineData("SendClientOsUser=0")]
+    [InlineData("Send_Client_Os_User=false")]
+    [InlineData("ClientOsUser=false")]
+    [InlineData("Client_Os_User=false")]
+    public void SendClientOsUser_CanBeDisabledThroughTheConnectionString(string option)
+    {
+        using var connection = new NzConnection($"{BaseConnectionString};{option}");
+
+        Assert.False(connection.SendClientOsUser);
+    }
+
+    [Theory]
+    [InlineData("SendClientOsUser=true")]
+    [InlineData("SendClientOsUser=1")]
+    public void SendClientOsUser_CanBeEnabledExplicitly(string option)
+    {
+        using var connection = new NzConnection($"{BaseConnectionString};{option}");
+
+        Assert.True(connection.SendClientOsUser);
+    }
+
+    [Fact]
+    public void SendClientOsUser_RejectsUnparsableValues()
+    {
+        var error = Assert.Throws<NetezzaException>(() => new NzConnection(
+            $"{BaseConnectionString};SendClientOsUser=maybe"));
+
+        Assert.Contains("Invalid SendClientOsUser", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SendClientOsUser_IsSettablePerConnection()
+    {
+        // The connection-string value is only a default; callers may override it
+        // before opening.
+        using var connection = new NzConnection(BaseConnectionString);
+
+        connection.SendClientOsUser = false;
+
+        Assert.False(connection.SendClientOsUser);
+    }
+
+    [Fact]
+    public void SendClientOsUser_SurvivesTheSafeConnectionString()
+    {
+        var builder = new NzConnectionStringBuilder
+        {
+            Host = "h",
+            Database = "d",
+            UserName = "u",
+            Password = "p",
+            SendClientOsUser = false,
+        };
+
+        string safe = builder.SafeConnectionString;
+
+        Assert.Contains("SendClientOsUser=False", safe, StringComparison.Ordinal);
+        Assert.Contains("Password=********", safe, StringComparison.Ordinal);
+    }
 }

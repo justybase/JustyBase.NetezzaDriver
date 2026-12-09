@@ -4,7 +4,18 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
 ## Unreleased
 
+### Added
+
+- `SendClientOsUser` connection option (default `true`, the historical
+  behaviour). Set it to `false` to stop disclosing the local operating-system
+  account to the appliance; the session then shows an empty
+  `_V_SESSION.CLIENT_OS_USERNAME` and everything else behaves identically.
+
 ### Fixed
+
+- DBOS `CHAR` values are no longer trimmed: the server's blank padding is part
+  of the value and is now returned verbatim, matching the Python and Java
+  drivers.
 
 - `TIMETZ` with a stored zero zone rendered as `-00`. Netezza normalises
   `-00` to `+00` (`'12:34:56-00'::TIMETZ = '12:34:56+00'::TIMETZ` is true),

@@ -37,6 +37,7 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         ConnectionLifetime = 0;
         BulkInsert = true;
         ConnectionValidationInterval = DefaultConnectionValidationInterval;
+        SendClientOsUser = true;
     }
 
     /// <summary>
@@ -91,6 +92,11 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public ILoggerFactory? LoggerFactory { get; set; }
 
+    /// <summary>
+    /// Pool-sizing hint. Only <see cref="NzConnectionPool"/> honors this;
+    /// <see cref="NzConnection"/> always opens one physical session, so the
+    /// value is ignored when a connection string is passed to it directly.
+    /// </summary>
     public bool Pooling
     {
         get => GetBool("Pooling", true);
@@ -234,6 +240,27 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         }
     }
 
+    /// <summary>
+    /// Whether the driver reports the local operating-system account to the
+    /// appliance. When enabled, the login that opens the session also sends the
+    /// client OS user so <c>_V_SESSION.CLIENT_OS_USERNAME</c> identifies who
+    /// connected.
+    /// </summary>
+    /// <remarks>
+    /// Defaults to <c>true</c>, which is the historical behaviour: the value was
+    /// always sent. Netezza has no protocol field for it - the server extracts
+    /// it from the text of a statement the driver issues - so this is a
+    /// disclosure control, not a protocol switch. Set it to <c>false</c> on
+    /// clients where the local account name must not leave the machine; the
+    /// session then shows an empty <c>CLIENT_OS_USERNAME</c> and everything else
+    /// behaves identically.
+    /// </remarks>
+    public bool SendClientOsUser
+    {
+        get => GetBool("SendClientOsUser", true);
+        set => this["SendClientOsUser"] = value.ToString();
+    }
+
     public string SafeConnectionString => ToSafeString();
 
     public override string ToString() => ConnectionString;
@@ -260,6 +287,7 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
             BulkInsert = BulkInsert,
             ConnectionValidationInterval = ConnectionValidationInterval,
             CharVarcharEncoding = CharVarcharEncoding,
+            SendClientOsUser = SendClientOsUser,
         };
 
         if (SslMode != SslMode.Prefer)

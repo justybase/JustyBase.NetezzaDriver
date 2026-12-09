@@ -205,8 +205,9 @@ public sealed class WireReplayTests
         QueryOutcome select = outcomes[^1];
         Assert.Null(select.Error);
         Assert.Equal(2, select.Rows.Count);
-        Assert.Equal(["1", "ó", "ó", "Zażółć gęślą jaźń"], select.Rows[0].Select(Text).ToArray());
-        Assert.Equal(["2", "café", "café", "¡Hola! ¿Qué tal?"], select.Rows[1].Select(Text).ToArray());
+        // Column 2 is CHAR(10): the server's blank padding is part of the value.
+        Assert.Equal(["1", "ó", "ó         ", "Zażółć gęślą jaźń"], select.Rows[0].Select(Text).ToArray());
+        Assert.Equal(["2", "café", "café      ", "¡Hola! ¿Qué tal?"], select.Rows[1].Select(Text).ToArray());
     }
 
     [Fact]

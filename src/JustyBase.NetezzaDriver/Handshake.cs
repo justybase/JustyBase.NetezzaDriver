@@ -78,6 +78,12 @@ internal sealed class Handshake
     private readonly string _guardiumClientOSUser;
     private readonly string _guardiumClientHostName;
     private readonly string _guardiumAppName;
+    /// <summary>
+    /// Whether the client OS account may be disclosed to the appliance. When
+    /// false the HSV2_CLIENT_OS_USER option is answered with an empty value, so
+    /// nothing about the local account reaches the server on this path either.
+    /// </summary>
+    public bool SendClientOsUser { get; init; } = true;
     private int _hsVersion = -1;
     private short _protocol1 = -1;
     private short _protocol2 = -1;
@@ -1153,13 +1159,17 @@ internal sealed class Handshake
                         continue;
 
                     case HSV2_CLIENT_OS_USER:
-                        var _guardiumClientOSUserBytes = Encoding.UTF8.GetBytes(_guardiumClientOSUser);
+                        // An empty value keeps the handshake shape intact without
+                        // revealing the local account.
+                        var _guardiumClientOSUserBytes = Encoding.UTF8.GetBytes(
+                            SendClientOsUser ? _guardiumClientOSUser : string.Empty);
                         PGUtil.WriteInt32(_stream, (int)(2 + _guardiumClientOSUserBytes.Length + 1 + 4));
                         PGUtil.WriteInt16(_stream, information);//2
                         _stream.Write(_guardiumClientOSUserBytes);
                         _stream.WriteByte((byte)0);
                         _stream.Flush();
-                        _logger?.LogDebug("Client OS User: {guardium_clientOSUser}", _guardiumClientOSUser);
+                        _logger?.LogDebug("Client OS User: {guardium_clientOSUser}",
+                            SendClientOsUser ? _guardiumClientOSUser : string.Empty);
                         information = HSV2_PROTOCOL;
                         continue;
 
@@ -1281,13 +1291,17 @@ internal sealed class Handshake
                         information = HSV2_CLIENT_OS_USER;
                         continue;
                     case HSV2_CLIENT_OS_USER:
-                        var guardiumClientOSUserBytes = Encoding.UTF8.GetBytes(_guardiumClientOSUser);
+                        // An empty value keeps the handshake shape intact without
+                        // revealing the local account.
+                        var guardiumClientOSUserBytes = Encoding.UTF8.GetBytes(
+                            SendClientOsUser ? _guardiumClientOSUser : string.Empty);
                         await WriteInt32Async(2 + guardiumClientOSUserBytes.Length + 1 + 4, cancellationToken).ConfigureAwait(false);
                         await WriteInt16Async(information, cancellationToken).ConfigureAwait(false);
                         await _stream.WriteAsync(guardiumClientOSUserBytes.AsMemory(), cancellationToken).ConfigureAwait(false);
                         await _stream.WriteAsync(new byte[] { 0 }, cancellationToken).ConfigureAwait(false);
                         await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        _logger?.LogDebug("Client OS User: {guardium_clientOSUser}", _guardiumClientOSUser);
+                        _logger?.LogDebug("Client OS User: {guardium_clientOSUser}",
+                            SendClientOsUser ? _guardiumClientOSUser : string.Empty);
                         information = HSV2_PROTOCOL;
                         continue;
                     case HSV2_PROTOCOL:

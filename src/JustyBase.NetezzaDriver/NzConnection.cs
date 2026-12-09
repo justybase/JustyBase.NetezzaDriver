@@ -63,6 +63,7 @@ public sealed partial class NzConnection : DbConnection
     private string _host = string.Empty;
     private int _port;
     private bool _bulkInsertEnabled = true;
+    private bool _sendClientOsUser = true;
 
     public DateTime CreatedAt { get; internal set; } = DateTime.UtcNow;
 
@@ -162,6 +163,7 @@ public sealed partial class NzConnection : DbConnection
         _host = parameters.Host;
         _port = parameters.Port ?? 5480;
         _bulkInsertEnabled = parameters.BulkInsert;
+        _sendClientOsUser = parameters.SendClientOsUser;
         ConnectionTimeoutDuration = parameters.Timeout.HasValue
             ? TimeSpan.FromSeconds(parameters.Timeout.Value)
             : TimeSpan.FromSeconds(15);
@@ -267,7 +269,9 @@ public sealed partial class NzConnection : DbConnection
         {
             timeout = parsedTimeout;
         }
-        bool pooling = !builder.TryGetValue("Pooling", out _) || builder.Pooling;
+        // `Pooling` is deliberately not read here: a single `NzConnection` is
+        // one physical session. Pooling is provided by `NzConnectionPool`,
+        // which strips the pool-sizing keys before creating its templates.
         int minPoolSize = builder.TryGetValue("MinPoolSize", out _) ? builder.MinPoolSize : 0;
         int maxPoolSize = builder.TryGetValue("MaxPoolSize", out _) ? builder.MaxPoolSize : 10;
         int connectionIdleTimeout = builder.TryGetValue("ConnectionIdleTimeout", out _) ? builder.ConnectionIdleTimeout : 30;
@@ -326,6 +330,18 @@ public sealed partial class NzConnection : DbConnection
                 $"Invalid CharVarcharEncoding '{rawCharEncoding}'. Expected latin1 or utf8.");
         }
 
+        bool sendClientOsUser = true;
+        if (TryGetOption(builder, NzOptionParser.SendClientOsUserKeys, out string rawSendClientOsUser))
+        {
+            sendClientOsUser = rawSendClientOsUser.Trim().ToLowerInvariant() switch
+            {
+                "true" or "1" => true,
+                "false" or "0" => false,
+                _ => throw new NetezzaException(
+                    $"Invalid SendClientOsUser '{rawSendClientOsUser}'. Expected true or false."),
+            };
+        }
+
         string? sslCertFilePath = TryGetOption(
             builder,
             NzOptionParser.SslCertificateKeys,
@@ -341,7 +357,6 @@ public sealed partial class NzConnection : DbConnection
             database,
             port,
             timeout,
-            pooling,
             minPoolSize,
             maxPoolSize,
             connectionIdleTimeout,
@@ -352,7 +367,8 @@ public sealed partial class NzConnection : DbConnection
             securityLevel,
             sslCertFilePath,
             rejectUnauthorized,
-            charVarcharEncoding);
+            charVarcharEncoding,
+            sendClientOsUser);
     }
 
     private static bool TryGetOption(
@@ -576,11 +592,21 @@ public sealed partial class NzConnection : DbConnection
         var systemArch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
         string procArch = systemArch == System.Runtime.InteropServices.Architecture.X64 ? "AMD64" : "other";
 
-        string clientInfo = $@"select version(), 
+        // Netezza has no handshake field for the client OS account: the server
+        // scrapes "OS Username: <value>" out of statement text and copies it into
+        // _V_SESSION.CLIENT_OS_USERNAME. This statement is where the historical
+        // driver supplied it, so honouring SendClientOsUser here is what actually
+        // controls the disclosure - omitting the marker is enough on its own.
+        string clientInfo = SendClientOsUser
+            ? $@"select version(), 
         'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}', 
         '{procArch}',
         'OS Platform: {Environment.OSVersion}',
-        'OS Username: {Environment.UserName}'";
+        'OS Username: {Environment.UserName}'"
+            : $@"select version(), 
+        'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}', 
+        '{procArch}',
+        'OS Platform: {Environment.OSVersion}'";
 
         _nzCommand.CommandText = clientInfo;
         using var rdr = _nzCommand.ExecuteReader();
@@ -647,11 +673,21 @@ public sealed partial class NzConnection : DbConnection
         var systemArch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
         string procArch = systemArch == System.Runtime.InteropServices.Architecture.X64 ? "AMD64" : "other";
 
-        string clientInfo = $@"select version(), 
+        // Netezza has no handshake field for the client OS account: the server
+        // scrapes "OS Username: <value>" out of statement text and copies it into
+        // _V_SESSION.CLIENT_OS_USERNAME. This statement is where the historical
+        // driver supplied it, so honouring SendClientOsUser here is what actually
+        // controls the disclosure - omitting the marker is enough on its own.
+        string clientInfo = SendClientOsUser
+            ? $@"select version(), 
         'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}', 
         '{procArch}',
         'OS Platform: {Environment.OSVersion}',
-        'OS Username: {Environment.UserName}'";
+        'OS Username: {Environment.UserName}'"
+            : $@"select version(), 
+        'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}', 
+        '{procArch}',
+        'OS Platform: {Environment.OSVersion}'";
 
         _nzCommand.CommandText = clientInfo;
         await using var rdr = await _nzCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -714,6 +750,18 @@ public sealed partial class NzConnection : DbConnection
     internal bool VerifyHostname => _verifyHostname;
     internal CharEncoding CharVarcharEncoding => _charVarcharEncoding;
     internal string? SslCertFilePath => _sslCerFilePath;
+
+    /// <summary>
+    /// Whether the local operating-system account is disclosed to the appliance
+    /// so that <c>_V_SESSION.CLIENT_OS_USERNAME</c> names the client login.
+    /// Settable per connection; <see cref="NzConnectionStringBuilder.SendClientOsUser"/>
+    /// or the <c>SendClientOsUser</c> connection-string key set the initial value.
+    /// </summary>
+    public bool SendClientOsUser
+    {
+        get => _sendClientOsUser;
+        set => _sendClientOsUser = value;
+    }
 
     private bool _disposed = false;
     // Separate from _disposed because Close() is reusable. Set before tearing
@@ -1379,7 +1427,8 @@ public sealed partial class NzConnection : DbConnection
             _rejectUnauthorized,
             _verifyHostname)
         {
-            NPSCLIENT_TYPE_PYTHON = clientVersionId
+            NPSCLIENT_TYPE_PYTHON = clientVersionId,
+            SendClientOsUser = _sendClientOsUser
         };
         Stream? response = handShake.Startup(_database, _securityLevel, _user, _password, _pgOptions);
         _backendKeyData = handShake.BackendKeyData;
@@ -1454,7 +1503,8 @@ public sealed partial class NzConnection : DbConnection
             _rejectUnauthorized,
             _verifyHostname)
         {
-            NPSCLIENT_TYPE_PYTHON = clientVersionId
+            NPSCLIENT_TYPE_PYTHON = clientVersionId,
+            SendClientOsUser = _sendClientOsUser
         };
         Stream? response = await handShake.StartupAsync(_database, _securityLevel, _user, _password, _pgOptions, cancellationToken).ConfigureAwait(false);
         _backendKeyData = handShake.BackendKeyData;
