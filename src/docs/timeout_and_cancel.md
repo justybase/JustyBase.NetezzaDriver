@@ -1,6 +1,7 @@
 # Timeout and Cancel
 
-There are two independent timeouts:
+Timeout handling has two independent scopes: opening the connection and the
+deadline for commands.
 
 | Setting | Scope | Default |
 |---|---|---:|
@@ -9,12 +10,17 @@ There are two independent timeouts:
 | `NzCommand.CommandTimeout` | One command, in seconds | Inherits the connection default |
 
 `Timeout=0` or an invalid value in the connection string falls back to the
-15-second connect default. A command timeout of `0` or
-`Timeout.InfiniteTimeSpan` disables the command deadline.
+15-second connect default. A command timeout of `0`, or
+`DefaultCommandTimeout = Timeout.InfiniteTimeSpan`, disables the command
+deadline.
 
 ## Per-command timeout
 
-Each `NzCommand` supports a `CommandTimeout` property (in seconds). If the query does not complete within the timeout, the driver cancels the query and throws `NetezzaException` with a timeout message. The deadline covers the whole result stream, not only the first response byte; a streaming reader that is still open at the deadline is cancelled as well.
+Each `NzCommand` supports a `CommandTimeout` property (in seconds). If the query
+does not complete within the timeout, the driver cancels the query and throws
+`NetezzaException` with a timeout message. The deadline covers the whole result
+stream, not only the first response byte; a streaming reader that is still open
+at the deadline is cancelled as well.
 
 ```csharp
 using var cmd = conn.CreateCommand("SELECT * FROM heavy_query");
@@ -52,7 +58,12 @@ option is unrelated: it controls how long `Open`/`OpenAsync` may take.
 
 ## CancellationToken
 
-All async methods accept `CancellationToken` for cooperative cancellation:
+The execution paths accept `CancellationToken` for cooperative cancellation:
+`OpenAsync`, `ExecuteReaderAsync`, `ExecuteScalarAsync`, `ExecuteNonQueryAsync`,
+`ExecuteRowsAsync` and its enumeration, `ReadAsync`, transaction
+`CommitAsync`/`RollbackAsync`, and `NzConnectionPool.RentAsync`.
+`NzTransaction.DisposeAsync()` is asynchronous but takes no token. The catalog
+helpers on `NzConnection.Meta` currently do **not** accept a token.
 
 ```csharp
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -64,9 +75,14 @@ while (await reader.ReadAsync(cts.Token))
 ```
 
 When a caller token cancels an async operation, the driver sends a cancel
-request and drains the backend response up to `ReadyForQuery` before rethrowing
-`OperationCanceledException`. This keeps the connection usable for the next
-command instead of leaving a half-read protocol frame behind.
+request and tries to drain the backend response up to `ReadyForQuery` before
+rethrowing `OperationCanceledException`. That keeps the connection usable for
+the next command instead of leaving a half-read protocol frame behind.
+
+Draining is only possible when the cancellation hits a safe point. If the token
+fires while a protocol frame is partially consumed, or the drain times out or
+fails, the driver marks the connection as faulted. It does not reinterpret the
+remaining payload as a new message; reopen the connection instead of reusing it.
 
 ## Connection-level cancel
 
@@ -78,37 +94,56 @@ connection.CancelQuery();
 await connection.CancelQueryAsync();
 ```
 
-This sends a cancel request to the Netezza server. Cancel requests are
-serialized per connection, so a slow cancel on one connection does not delay
-cancels on other connections. The connection remains open and can be used for
-subsequent queries.
+This sends a cancel request to the Netezza server on a separate connection.
+Cancel requests are serialized per connection, so a slow cancel on one
+connection does not delay cancels on other connections. The connection remains
+usable when the cancelled response is drained successfully; if the protocol
+cannot be resynchronised, reconnect before issuing another command.
 
 ## One operation at a time
 
 An `NzConnection` (like any ADO.NET connection) is not thread-safe. A command
 owns the connection from the moment it is sent until its reader is closed or
-reaches the end of the result stream. Starting another command while a reader
-is still open throws `InvalidOperationException` with a clear message instead
-of interleaving two protocol responses.
+reaches the end of the result stream. Starting another command while a reader is
+still open throws `InvalidOperationException`:
+
+```text
+The connection already has an active operation (...).
+NzConnection does not support concurrent commands on one connection;
+close the active reader or wait for the running command to finish.
+```
 
 ## How timeout works
 
-1. A per-command deadline is started when the command is sent
-2. On expiry, the driver sends a cancel request to the server
-3. The async read token is cancelled so a blocked read returns promptly
-4. The driver drains the cancelled response up to `ReadyForQuery`
-5. `NetezzaException` is thrown to the caller
-6. The connection remains usable (not closed)
+1. A per-command deadline is started when the command is sent.
+2. On expiry, the driver sends a cancel request to the server.
+3. The read token is cancelled so a blocked read returns promptly.
+4. The driver drains the cancelled response up to `ReadyForQuery`.
+5. `NetezzaException` with `Command timeout` is thrown to the caller.
+6. The connection remains usable **only if** the drain succeeded. Otherwise it
+   is marked faulted and the next operation requires a reconnect.
 
 The same deadline implementation is used by synchronous and asynchronous
 commands, and by streaming readers for their whole lifetime.
 
+## Errors you may see
+
+| Failure | Surface |
+|---|---|
+| Command deadline expired | `NetezzaException("Command timeout")` |
+| Caller token cancelled | `OperationCanceledException` after the cancel/drain attempt |
+| Drain failed or protocol frame was partial | `NetezzaException` mentioning out-of-sync protocol or reconnect |
+| Second command on a busy connection | `InvalidOperationException` with the active-operation message |
+
 ## Best practices
 
-- For interactive applications, use `CancellationToken` from the UI layer
-- For batch processing, set `CommandTimeout` to a reasonable value for your workload
+- For interactive applications, use `CancellationToken` from the UI layer.
+- For batch processing, set `CommandTimeout` to a reasonable value for your workload.
 - A command timeout of `0` means "no timeout" (wait indefinitely); the
-  connection-string `Timeout` still bounds only the open operation
-- Timeouts that are too short can cause false positives on slow queries
-- Timeouts that are too long can leave connections blocked
-- Handle timeout failures as `NetezzaException`
+  connection-string `Timeout` still bounds only the open operation.
+- Timeouts that are too short can cause false positives on slow queries.
+- Timeouts that are too long can leave connections blocked.
+- Handle timeout failures as `NetezzaException` and cancellation as
+  `OperationCanceledException`.
+- If the driver reports that the protocol is out of sync, reopen the connection
+  rather than retrying on the same session.

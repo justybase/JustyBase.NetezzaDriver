@@ -1,5 +1,21 @@
-﻿
-### DbDataReader benchmarks
+﻿# Benchmarks
+
+BenchmarkDotNet suites for the driver. Most benchmarks need a live Netezza
+appliance (`NZ_DEV_*`); `ReplayReaderBench` and the synthetic suites run
+offline against recorded fixtures.
+
+> **Historical snapshots.** The tables below were recorded at the dates stated
+> in each subsection and are not a current performance claim. Absolute timings
+> depend on hardware, runtime, JIT vs NativeAOT and appliance load. Compare
+> runs produced by the same harness and configuration; do not compare separate
+> BDN invocations to judge a driver change.
+
+## DbDataReader benchmarks
+
+Recorded 2026-07-10 (driver 1.7.0) against a live Netezza appliance on Windows
+under the JIT. The CPU and exact .NET patch version were not recorded. The
+typed rows use `GetFieldValue<T>`-style access and allocate far less than
+`GetValue`-based access.
 
 | Method             | Query                | Mean       | Error     | StdDev    | Gen0      |  Allocated   |
 |------------------- |--------------------- |-----------:|----------:|----------:|----------:|-------------:|
@@ -11,14 +27,17 @@
 | NzOdbc             | /*2*/(...)10000 [67] |  14.075 ms | 0.2108 ms | 0.1972 ms |  250.0000 |  2 064.83 KB |
 
 
-### External table benchmarks
+## External table benchmarks
+
+Recorded 2026-07-10 (driver 1.7.0) against the same live appliance and host as
+the reader table above; hardware details were not recorded.
 
 | Method                            | Mean    | Error    | StdDev   | Allocated |
 |---------------------------------- |--------:|---------:|---------:|----------:|
 | ExternalUnloadAndLoadNz           | 1.690 s | 0.0165 s | 0.0138 s |   28.6 KB |
 | ExternalUnloadAndLoadOriginalOdbc | 1.683 s | 0.0058 s | 0.0054 s |    7.9 KB |
 
-### Generic field access experiment
+## Generic field access experiment
 
 `FieldAccessBench` reads the same 100,000 `BIGINT` values from
 `JUST_DATA..FACTPRODUCTINVENTORY` and checks a checksum. The following
@@ -46,7 +65,7 @@ dotnet run -c Release --project src/JustyBase.NetezzaDriver.Benchmarks --framewo
   --filter '*FieldAccessBench*' --runtimes net10.0 --iterationCount 3 --warmupCount 1
 ```
 
-### Varying-field offset decoding
+## Varying-field offset decoding
 
 `VariableFieldOffsetBench` compares the former repeated prefix walk with the
 one-pass offset table on synthetic DBOS rows. This isolates the offset work;
@@ -71,7 +90,7 @@ dotnet run -c Release --project src/JustyBase.NetezzaDriver.Benchmarks --framewo
   --filter '*VariableFieldOffsetBench*'
 ```
 
-### Read-buffer and row-decode changes (2026)
+## Read-buffer and row-decode changes (2026)
 
 `NzConnection` now owns a single application-level read buffer
 (`NzReadBuffer`) layered directly over the raw `NetworkStream`/`SslStream`.
@@ -91,9 +110,16 @@ server:
 |--------|----:|----:|------:|
 | Stream.ReadExactly per int32 vs NzReadBuffer in-buffer | 3,731 ns | 1,230 ns | 0.33x |
 | Interpolated validation context vs numeric fast check | 28,462 ns | 240 ns | 0.06x |
-| Linked CTS per command vs reused `TryReset` | 57.9 ns / 144 B | 37.6 ns / 0 B | 0.65x |
+| Linked CTS per command vs reused `TryReset` (historical design; see below) | 57.9 ns / 144 B | 37.6 ns / 0 B | 0.65x |
 | `GetValue` boxing vs `GetFieldValue<int>` | 3.16 ns / 24 B | 0.97 ns / 0 B | 0.31x |
 | Reparse parameters per execute vs cached plan | 18,233 ns | 10,850 ns | 0.60x |
+
+The linked-CTS/`TryReset` row is a synthetic allocation comparison from an
+earlier timeout design and is retained as historical context. The current
+implementation uses `CommandTimeoutScope`: a `Timer` plus an optional
+`CancellationTokenSource` created for the operation, not a recycled CTS.
+`PoolInfraBenches` still contains the old comparison so the allocation delta
+can be reproduced.
 
 `LiveReaderBench` measures the same reader path end-to-end against a live
 Netezza instance (50k rows per scenario, `ShortRun`). Before and after the
@@ -115,7 +141,7 @@ dotnet run -c Release --project src/JustyBase.NetezzaDriver.Benchmarks --framewo
   --filter '*LiveReaderBench*'
 ```
 
-### Database-free replay benchmark
+## Database-free replay benchmark
 
 `ReplayReaderBench` removes the live database from the equation entirely. A real
 query response is recorded byte-for-byte through `RecordingProxy`, split into one
@@ -161,7 +187,7 @@ end-to-end query time, which stays dominated by the backend (see
 
 
 
-### Live EVENTS_400K benchmark (2026-11-10)
+## Live EVENTS_400K benchmark (2026-11-10)
 
 `LiveEvents400kBench` reads `JUST_DATA.PERF.EVENTS_400K` (400,000 rows, 9
 columns: BIGINT, INTEGER, TIMESTAMPTZ, NUMERIC(12,2), NUMERIC(12,4), SMALLINT,

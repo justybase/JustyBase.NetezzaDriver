@@ -32,8 +32,10 @@ other driver for its complete vocabulary; for example, Java also accepts
 is rejected instead of silently picking one policy.
 
 Accepted aliases: `SslMode` / `Ssl_Mode`, `SecurityLevel` / `Security_Level`,
-`RejectUnauthorized` / `Reject_Unauthorized`, and `CharVarcharEncoding` /
-`CharVarCharEncoding` / `Char_Varchar_Encoding` / `CharVarEncoding`.
+`RejectUnauthorized` / `Reject_Unauthorized`, `CharVarcharEncoding` /
+`CharVarCharEncoding` / `Char_Varchar_Encoding` / `CharVarEncoding`, and
+`SendClientOsUser` / `Send_Client_Os_User` / `ClientOsUser` /
+`Client_Os_User`.
 
 ## Pool sizing
 
@@ -91,6 +93,14 @@ precedence over the connection-string `Database`.
 `InvalidOperationException` while it is open. `NzConnectionStringBuilder`
 round-trips every supported option; `SafeConnectionString` replaces the
 password with `********` for logs and diagnostics.
+
+## Logging
+
+`NzConnection` constructors accept an optional `ILoggerFactory`.
+`NzConnectionStringBuilder.LoggerFactory` is a builder-only property: it is not
+serialized into `ConnectionString`, so pass it to the constructor separately
+when you build the connection from a string. See [logging.md](logging.md) for
+categories, levels and the debug-payload warning.
 
 ## Command timeout is separate
 

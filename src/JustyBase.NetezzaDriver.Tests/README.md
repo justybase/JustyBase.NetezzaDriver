@@ -4,16 +4,21 @@
 - `Category=Unit` - pure unit tests without database dependency.
 - `Category=Integration` - tests requiring a running Netezza instance.
 - `Category=Stress` - opt-in, bounded, read-only load against a running Netezza instance.
+- `Category=Benchmark` - opt-in timing/throughput checks that require a live instance.
 
 ## Configuration (integration tests)
 Integration tests read connection settings from environment variables:
 - `NZ_DEV_HOST`
-- `NZ_DEV_PORT`
-- `NZ_DEV_DB`
+- `NZ_DEV_PORT` (default `5480`)
+- `NZ_DEV_DB` (or `NZ_DEV_DATABASE`)
 - `NZ_DEV_USER`
 - `NZ_DEV_PASSWORD`
 
-If variables are not provided, local defaults are used.
+Live tests fail fast when a required variable is missing. Setting
+`NZ_DEV_ALLOW_LAB_DEFAULTS=1` opts into the disposable-lab defaults
+(`127.0.0.1`, `JUST_DATA`, `admin`/`password`); do not use it in CI. The test
+project targets `net8.0`, `net9.0`, `net10.0` and `net11.0`, so the matching
+runtimes must be installed for a full multi-TFM run.
 
 ## Running tests
 Run unit tests only:

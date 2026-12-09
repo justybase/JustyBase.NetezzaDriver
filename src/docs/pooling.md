@@ -69,13 +69,39 @@ var pool = new NzConnectionPool(builder);
 
 ## Pool parameters
 
+The direct constructor
+`NzConnectionPool(host, database, user, password, port, minPoolSize,
+maxPoolSize, connectionIdleTimeoutSeconds, connectionLifetimeSeconds)` accepts
+these parameters:
+
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `minPoolSize` | `0` | Minimum number of connections to maintain in the pool |
 | `maxPoolSize` | `10` | Maximum number of connections allowed in the pool |
 | `connectionIdleTimeoutSeconds` | `30` | Seconds before an idle connection is closed |
 | `connectionLifetimeSeconds` | `0` | Max lifetime in seconds (0 = unlimited) |
+
+The direct constructor always uses the default 30-second validation interval.
+To configure validation, use `NzConnectionPool(NzConnectionStringBuilder)`:
+
+| Builder property | Default | Description |
+|------------------|---------|-------------|
+| `MinPoolSize` | `0` | Minimum number of connections to maintain in the pool |
+| `MaxPoolSize` | `10` | Maximum number of connections allowed in the pool |
+| `ConnectionIdleTimeout` | `30` | Seconds before an idle connection is closed |
+| `ConnectionLifetime` | `0` | Max lifetime in seconds (0 = unlimited) |
 | `ConnectionValidationInterval` | `30` | Probe idle connections after this many idle seconds; 0 validates every checkout |
+
+`ConnectionValidationInterval` has no equivalent parameter on the direct
+constructor. The builder path also copies connection-level options (TLS,
+encoding, timeout, bulk insert and OS-user disclosure) to every physical
+connection.
+
+## Diagnostics
+
+The pool does not currently propagate `NzConnectionStringBuilder.LoggerFactory`
+to physical connections. If you need driver logs, create and instrument
+`NzConnection` instances directly. See [logging.md](logging.md).
 
 Properties available at runtime:
 
@@ -111,8 +137,10 @@ When a connection is returned to the pool, if it has an open transaction (`InTra
 
 `NzConnectionPool` is fully thread-safe:
 - `RentAsync` uses a `SemaphoreSlim` to limit concurrent connections
-- `_idle` uses `ConcurrentQueue<NzConnection>`
-- `_active` uses `ConcurrentDictionary<int, NzConnection>`
+- `_idle` uses `ConcurrentQueue<IdleConnection>`
+- `_active` uses `ConcurrentDictionary<NzConnection, byte>` (keyed by the
+  physical connection instance, because replay/test connections can share a
+  server pid of `-1`)
 - All counters use `Interlocked` operations
 
 ## Performance notes

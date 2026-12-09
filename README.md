@@ -27,7 +27,7 @@ metadata, diagnostics and performance work.
   an IBM client.
 - **Familiar ADO.NET surface** — `DbConnection`, `DbCommand`, `DbDataReader`,
   `DbTransaction` and `DbParameter`.
-- **Sync and async** — every async method accepts a `CancellationToken`.
+- **Sync and async** — execution paths accept `CancellationToken` for cooperative cancellation.
 - **Built for large result sets** — streaming readers, mapped row enumeration,
   bounded allocation and optional lazy column decoding.
 - **Production features included** — connection pooling, TLS, command timeouts,
@@ -136,15 +136,38 @@ builder to `NzConnectionPool` when you want pooled physical connections.
 | Transactions | ✅ | `ReadCommitted`, explicit commit/rollback, no nesting |
 | Column metadata | ✅ | Standard schema plus `ProviderType`, `TypeModifier`, declared type |
 | Catalog introspection | ✅ | Schemas, tables, columns, views, procedures, keys, sizes, sessions |
-| Command timeout | ✅ | Per connection and per command |
-| Query cancellation | ✅ | `CancelQuery` and `CancellationToken` |
+| Command timeout | ✅ | Per connection and per command, covering the reader lifetime |
+| Query cancellation | ✅ | `CancelQuery`, `CancelQueryAsync` and `CancellationToken` |
 | TLS / certificate validation | ✅ | `sslmode=disable/prefer/require/verify-ca/verify-full` |
 | Binary text encoding | ✅ | `CharVarcharEncoding=latin1/utf8` for DBOS `CHAR`/`VARCHAR` |
 | Streaming rows | ✅ | Reader and mapped async enumeration |
-| Bulk copy | ✅ | `NzBulkCopy` streams text rows through the external-table protocol |
+| Bulk copy | ✅ | `NzBulkCopy` uses the external-table protocol with row-by-row fallback |
 | Structured server errors | ✅ | SQLSTATE, severity, detail, hint, raw response |
 | AOT compatibility | ✅ | `IsAotCompatible=true` |
 | Netezza data types | ✅ | Numeric, text, temporal, interval, bytea and more |
+
+## Known limitations and ecosystem
+
+The driver deliberately focuses on the ADO.NET core. It does **not** include:
+
+- an EF Core provider, DI registration helpers or health checks;
+- `DbDataSource` or transparent pooling through `Pooling=true` — `NzConnection`
+  always opens one physical session, so use `NzConnectionPool` explicitly;
+- `DbBatch` or provider-specific batch execution;
+- standard `DbConnection.GetSchema()` collections — use `connection.Meta` and
+  the reader schema APIs instead;
+- server-side prepared statements or a binary Bind protocol — parameters are
+  rendered as escaped SQL literals before execution;
+- element-wise decoding for array, JSON/JSONB and similar complex columns —
+  they surface as raw payload text; cast or extract values in SQL;
+- streaming bulk copy from an arbitrary sequence — `NzBulkCopy` buffers source
+  rows to infer external-column widths and fallback eligibility;
+- `CancellationToken` parameters on the `NzConnection.Meta` catalog helpers.
+
+A connection allows one active operation. Starting a second command while a
+reader owns the connection throws `InvalidOperationException` instead of
+interleaving protocol responses. Cancellation requests use a separate plaintext
+socket even for TLS sessions; see [SECURITY.md](SECURITY.md).
 
 ## Parameterized queries
 
@@ -175,12 +198,14 @@ var count = await command2.ExecuteScalarAsync();
 |---|---|
 | `null` / `DBNull` | `NULL` |
 | `bool` | `TRUE` / `FALSE` |
-| `int`, `long`, `short` | numeric literal |
+| `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong` | numeric literal |
 | `float`, `double`, `decimal` | numeric literal |
 | `string` | escaped string literal |
+| `char` | escaped single character |
 | `DateTime` | `'yyyy-MM-dd HH:mm:ss.ffffff'` |
 | `DateOnly` | `'yyyy-MM-dd'` |
-| `TimeOnly`, `TimeSpan` | `'HH:mm:ss'` |
+| `TimeOnly` | `'HH:mm:ss'` |
+| `TimeSpan` | `'hh:mm:ss'` (days dropped, no fraction) |
 | `byte[]` | `x'hex'` |
 | `Guid` | `'guid'` |
 
@@ -354,10 +379,13 @@ await using var reader = await command.ExecuteReaderAsync(cts.Token);
 
 // Connection-level cancellation
 connection.CancelQuery();
+await connection.CancelQueryAsync();
 ```
 
 Timeouts are absolute and leave the session reusable when the protocol can be
-resynchronised. See [`src/docs/timeout_and_cancel.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/timeout_and_cancel.md)
+resynchronised; a cancellation that hits a partially consumed frame marks the
+connection faulted and requires a reconnect. See
+[`src/docs/timeout_and_cancel.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/timeout_and_cancel.md)
 for details.
 
 ## TLS and security
@@ -460,7 +488,7 @@ Sample results (Windows 11, .NET 10):
 | Temporal/null values, 300k rows | 1.831 s | 28.84 MB | 1.867 s | 30.12 MB | 1.02x |
 | Textual, 250k rows | 1.465 s | 29.33 MB | 1.514 s | 29.45 MB | 1.03x |
 
-Async adds roughly 1–3% CPU time and 0–5% allocations in these scenarios.
+Async stays within roughly 1–3% of sync wall-clock time and 0–5% of sync allocations in these scenarios.
 
 ## Server diagnostics
 
@@ -494,9 +522,10 @@ Live tests read their configuration from:
 - `NZ_DEV_USER`
 - `NZ_DEV_PASSWORD`
 
-No credentials or lab addresses are embedded in the repository. Live tests fail
-fast when the variables are missing. `NZ_DEV_ALLOW_LAB_DEFAULTS=1` opts into the
-disposable-lab defaults and must not be used in CI. See
+No real credentials are embedded. Live tests fail fast when the variables are
+missing. The only fallback values are the explicit disposable-lab defaults
+(`127.0.0.1`, `JUST_DATA`, `admin`/`password`) behind
+`NZ_DEV_ALLOW_LAB_DEFAULTS=1`; do not use that switch in CI. See
 [CONTRIBUTING.md](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/CONTRIBUTING.md)
 for the test categories and benchmark commands.
 
@@ -527,6 +556,9 @@ conformance profile rather than by offline line coverage.
 
 A shared conformance corpus runs the same cases against the C#, Rust, Node and
 Python drivers. It provisions its own `CONFORMANCE` schema on a live appliance.
+The `run-all.ps1` wrapper lives in the sibling `conformance` checkout, so the
+command below assumes that the driver repositories share a parent directory (or
+that you have a workspace checkout of all drivers).
 
 ```powershell
 ../conformance/run-all.ps1 -Profile smoke -Bootstrap
@@ -552,8 +584,11 @@ dotnet run --project tools\JustyBase.NetezzaDriver.Conformance -- \
 - [Bulk inserts](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/bulk_copy.md)
 - [Metadata API](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/metadata_api.md)
 - [Timeouts and cancellation](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/timeout_and_cancel.md)
-- [Runnable examples](https://github.com/justybase/JustyBase.NetezzaDriver/tree/master/src/examples/JustyBase.NetezzaDriver.Examples)
-- [Dapper integration example](https://github.com/justybase/JustyBase.NetezzaDriver/tree/master/src/examples/JustyBase.NetezzaDriver.Examples.Dapper)
+- [Logging](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/logging.md)
+- [Migration guide](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/migration.md)
+- [Troubleshooting](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/troubleshooting.md)
+- [Runnable examples](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/examples/README.md)
+- [Dapper integration example](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/examples/JustyBase.NetezzaDriver.Examples.Dapper/README.md)
 - [Contributing](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/CONTRIBUTING.md)
 - [Security policy](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/SECURITY.md)
 - [Changelog](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/CHANGELOG.md)

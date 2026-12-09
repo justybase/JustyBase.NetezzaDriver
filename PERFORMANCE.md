@@ -1,12 +1,21 @@
 # Performance report
 
-This report covers the post-`39d91f1` optimization pass. The goal was to find
-the highest-value remaining optimizations without rewriting already-optimized
-hot paths and without changing protocol behavior or ADO.NET compatibility.
+> **Historical engineering notes.** The sections below are dated records of
+> optimization and correctness passes, not a description of the current
+> driver. Test counts, timings, hardware, runtime versions and API details
+> describe the repository at the date stated in each section. The unit suite
+> has grown since the earliest passes; do not treat the counts below as the
+> current test total. Current benchmark commands live in
+> `src/JustyBase.NetezzaDriver.Benchmarks/README.md`.
+
+The first report covers the post-`39d91f1` optimization pass. The goal was to
+find the highest-value remaining optimizations without rewriting
+already-optimized hot paths and without changing protocol behavior or ADO.NET
+compatibility.
 
 Test status in this environment:
 
-- `Category=Unit`: **119 passed, 0 failed**.
+- `Category=Unit`: **119 passed, 0 failed** (at the time of this pass).
 - Live `Integration`/`Benchmark` tests require a real Netezza server
   (`NZ_DEV_HOST`, etc.) and were **not executed here**.
 - Replay/unit coverage was used instead where possible
@@ -181,7 +190,8 @@ Cached-plan render baseline:
 Scope: no broad refactor. Each item below was gated on correctness,
 measurable gain, allocation/retained-memory reduction, or less DB/network work.
 Unit suite after this pass: **130 passed, 0 failed** (`Category=Unit`;
-was 119 before; +11 new targeted tests). Live integration benches still
+was 119 before; +11 new targeted tests, at the time of this pass). Live
+integration benches still
 require `NZ_DEV_HOST` and were not run; replay/loopback measurements below
 isolate client-side cost (no DB latency).
 

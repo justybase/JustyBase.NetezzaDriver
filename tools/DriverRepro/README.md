@@ -3,7 +3,7 @@
 This directory contains two console applications which run the same live-database scenarios:
 
 - `DriverRepro.Source` uses the current driver source through a `ProjectReference`.
-- `DriverRepro.Package172` uses the exact `JustyBase.NetezzaDriver` NuGet package version `1.7.2`, matching the dependency currently used by JustyBase.
+- `DriverRepro.Package172` pins the exact `JustyBase.NetezzaDriver` NuGet package version `1.7.2`, the version the original field reports came from. Update the `PackageReference` if you need to compare another release.
 
 The default SQL is deliberately the exact query reported by the user:
 

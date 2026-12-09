@@ -37,23 +37,39 @@ disclosure.
 See [src/docs/tls_and_encoding.md](src/docs/tls_and_encoding.md) for the full
 matrix.
 
+### Cancel requests
+
+`CancelQuery()` and `CancelQueryAsync()` open a separate TCP connection to the
+same host and port and send the backend process id and secret key. That cancel
+socket is **plaintext even when the main session uses TLS**: the cancel
+protocol does not carry a TLS handshake, and the server identifies the target
+session by pid + secret key. The key is not the account password, but it is
+session-sensitive; restrict who can reach the SQL port and treat cancel
+diagnostics as sensitive.
+
 ### Credentials
 
 - Connection strings contain a password in clear text by design. Do not log
   them. Use `NzConnectionStringBuilder.SafeConnectionString` or
   `ToSafeString()` to redact the password before writing diagnostics.
 - The driver does not write passwords or result values to logs at information
-  level. Debug logging can include protocol payloads and must be treated as
-  sensitive.
+  level. Debug logging can include SQL text, rendered parameter values, protocol
+  payloads and result values, and must be treated as sensitive. See
+  [src/docs/logging.md](src/docs/logging.md).
+- `SendClientOsUser` defaults to `true`: the driver discloses the local
+  operating-system account in the client-info statement, where the server
+  records it as `_V_SESSION.CLIENT_OS_USERNAME`. Set `SendClientOsUser=false`
+  when the account name must not leave the machine.
 - Prefer a secret store or environment variables over checked-in connection
   strings.
 
 ### SQL construction
 
 Parameters are rendered inline as escaped SQL literals, matching the Python
-`nzpy_extended` driver. The parser skips string literals, quoted identifiers,
-line comments and block comments. This prevents placeholder substitution inside
-those regions, but it is not a substitute for validating dynamic SQL:
+`nzpy_extended` driver. The parser skips string literals, dollar-quoted strings
+(`$$...$$` and `$tag$...$tag$`), quoted identifiers, line comments, block
+comments and `::` casts. This prevents placeholder substitution inside those
+regions, but it is not a substitute for validating dynamic SQL:
 
 - Never concatenate untrusted identifiers into SQL. Identifiers cannot be
   parameterized; validate them against an allow-list.
@@ -70,7 +86,8 @@ untrusted data.
 ## Dependency and release hygiene
 
 - The package has no native dependencies.
-- CI runs formatting, build and unit tests on Linux and Windows, coverage and
-  offline conformance on Linux, and a pack smoke check on Linux.
+- CI runs formatting, build and multi-TFM unit tests on Linux and Windows,
+  coverage and offline conformance on Linux, a NativeAOT smoke publish/run, an
+  ApiCompat gate against the last shipped package, and a pack smoke check.
 - Publish workflows use NuGet trusted publishing (`nuget/login`) rather than a
   long-lived API key in the repository.

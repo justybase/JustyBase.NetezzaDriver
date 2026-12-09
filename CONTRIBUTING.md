@@ -6,8 +6,10 @@ Netezza appliance.
 
 ## Prerequisites
 
-- .NET SDK 11.0.100 or a newer 11.0.x feature band (`global.json` pins 11)
-  and the .NET 10 runtime for the `net10.0` test target.
+- .NET SDK 11.0.100 or a newer 11.0.x feature band (`global.json` pins 11).
+- The .NET 8, 9, 10 and 11 runtimes for the full multi-TFM test run. The SDK
+  ships one runtime; CI installs all four, and `dotnet test` without `-f`
+  executes the test project on `net8.0`, `net9.0`, `net10.0` and `net11.0`.
 - PowerShell 7 for the coverage gate.
 - Optional: a Netezza appliance for integration and benchmark tests.
 
@@ -19,9 +21,12 @@ Netezza appliance.
 | `src/JustyBase.NetezzaDriver.Tests` | Unit, replay, integration and benchmark tests. |
 | `src/JustyBase.NetezzaDriver.TestSupport` | Replay server and wire fixtures. |
 | `src/JustyBase.NetezzaDriver.Benchmarks` | BenchmarkDotNet suites. |
+| `src/examples` | Runnable console examples (core and Dapper). |
 | `src/docs` | Focused user documentation. |
 | `tools/JustyBase.NetezzaDriver.Conformance` | Cross-driver conformance runner. |
-| `eng` | Coverage and offline conformance support. |
+| `tools/JustyBase.NetezzaDriver.AotSmoke` | NativeAOT publish/run smoke program. |
+| `tools/NzReplayCapture` | Fixture recorder for the replay server. |
+| `eng` | Coverage script and offline conformance cases. |
 
 ## Local gates
 
@@ -34,6 +39,9 @@ dotnet format .\src\JustyBase.NetezzaDriver.slnx --verify-no-changes --no-restor
 dotnet test .\src\JustyBase.NetezzaDriver.Tests\JustyBase.NetezzaDriver.Tests.csproj `
   -c Release --filter "Category=Unit"
 ```
+
+The test command above runs on every target framework. Add `-f net10.0` for a
+faster single-TFM loop while iterating.
 
 Coverage gate:
 
@@ -58,6 +66,13 @@ Offline conformance (handshake failures, no appliance):
 dotnet run --project .\tools\JustyBase.NetezzaDriver.Conformance `
   -c Release -- --profile handshake --offline --cases-dir eng\conformance\cases
 ```
+
+CI runs the same gates as the PR workflow (`ci.yml`): formatting on Linux;
+restore, build and multi-TFM unit tests on Linux and Windows; pack and
+ApiCompat against the last shipped NuGet package on Linux; a NativeAOT
+publish/run smoke; the coverage gate on `net10.0`; and the offline conformance
+profile. `APICOMPAT_BASELINE_VERSION` in `ci.yml` must be bumped after each
+release.
 
 ## Test categories
 

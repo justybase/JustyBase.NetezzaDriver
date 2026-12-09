@@ -30,20 +30,21 @@ column to `NUMERIC(38,s)`. Use `GetString` for exact wide values, or
 
 ## Numeric and temporal scalars
 
-| Netezza type | CLR type |
-|---|---|
-| `BOOLEAN` | `bool` |
-| `BYTEINT` | `short` |
-| `SMALLINT` | `short` |
-| `INTEGER` | `int` |
-| `BIGINT` | `long` |
-| `REAL` | `float` |
-| `DOUBLE PRECISION` | `double` |
-| `DATE` | `DateTime` (midnight) |
-| `TIME` | `TimeSpan` |
-| `TIMESTAMP` | `DateTime` |
-| `TIMESTAMPTZ` | `DateTime` |
-| `UUID` | `string` |
+| Netezza type | CLR type | Notes |
+|---|---|---|
+| `BOOLEAN` | `bool` | |
+| `BYTEINT` | `short` | |
+| `SMALLINT` | `short` | |
+| `INTEGER` | `int` | |
+| `BIGINT` | `long` | |
+| `REAL` | `float` | |
+| `DOUBLE PRECISION` | `double` | |
+| `DATE` | `DateTime` (midnight) | |
+| `TIME` | `TimeSpan` | |
+| `TIMETZ` | `string` | Rendered with its zone offset (for example `12:34:56+00`); the offset is part of the value, so it is not returned as a `TimeSpan`. |
+| `TIMESTAMP` | `DateTime` | |
+| `TIMESTAMPTZ` | `DateTime` | |
+| `UUID` | `string` | `GetGuid` throws `InvalidCastException` because the value is a string. Use `GetString` and parse it. |
 
 Array-typed columns (`BOOL[]`, `INT2[]`/`INT4[]`/`INT8[]`, `TEXT[]`/`CHAR[]`/`VARCHAR[]`, `NUMERIC[]`, `NAME[]`, `cstring[]`), `int2vector` and `JSON`/`JSONB` are **not decoded element-wise**: they surface as the raw payload text. Cast them server-side (or extract elements in SQL) when you need typed values.
 
@@ -60,4 +61,8 @@ through a non-nullable typed getter such as `GetInt32` throws
   boxing on the matching type.
 - `GetFieldType` and `GetDataTypeName` read metadata and can be called before
   the first `Read()`.
+- `GetDataTypeName(ordinal)` returns the **CLR type name**
+  (`GetFieldType(ordinal).Name`), not the SQL type declared by the server. For
+  the declared SQL type use `GetDeclaredTypeName(ordinal)` or
+  `((NzDbColumn)reader.GetColumnSchema()[ordinal]).DeclaredTypeName`.
 - Named lookup uses `GetOrdinal(name)` once, then index access in the row loop.

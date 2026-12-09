@@ -1,10 +1,18 @@
 # Parameterized Queries
 
-`JustyBase.NetezzaDriver` supports both **named** (`:name`, `@name`) and **positional** (`?`) parameter placeholders.
+`JustyBase.NetezzaDriver` supports both **named** (`:name`, `@name`) and
+**positional** (`?`) parameter placeholders.
 
 ## How it works
 
-Parameters are **rendered inline** into the SQL text before execution. The driver parses the SQL, replaces placeholders with properly escaped C#-to-SQL literal representations, and sends the final SQL to the server. There is no binary Bind message — this matches the approach used by the Python `nzpy_extended` driver.
+Parameters are **rendered inline** into the SQL text before execution. The
+driver parses the SQL, replaces placeholders with properly escaped SQL literal
+representations, and sends the final SQL to the server. There is no binary Bind
+message — this matches the approach used by the Python `nzpy_extended` driver.
+
+Because values become part of the statement text, parameters protect value
+quoting but are **not** a substitute for validating dynamic SQL identifiers.
+See [Security](../../SECURITY.md) for the SQL-construction rules.
 
 ## Named parameters
 
@@ -22,8 +30,8 @@ while (reader.Read())
 Both `:name` and `@name` prefixes are supported:
 
 ```csharp
-cmd.Parameters.AddWithValue(":id", 42);   // colon prefix
-cmd.Parameters.AddWithValue("@name", "Alice");  // @ prefix
+cmd.Parameters.AddWithValue(":id", 42);          // colon prefix
+cmd.Parameters.AddWithValue("@name", "Alice");   // @ prefix
 ```
 
 ## Positional parameters
@@ -38,29 +46,34 @@ cmd.Parameters.Add(new NzParameter { Value = 18, IsPositional = true });
 using var reader = cmd.ExecuteReader();
 ```
 
-**Important:** All positional parameters must have `IsPositional = true`. Named parameters must have `IsPositional = false` (default). Mixing named and positional in a single query is not supported.
+**Important:** all positional parameters must have `IsPositional = true`. Named
+parameters must have `IsPositional = false` (the default). Mixing named and
+positional parameters in a single command throws
+`InvalidOperationException`.
 
 ## C# to SQL type mapping
 
-| C# type | SQL literal | Example |
-|---------|-------------|---------|
-| `null` / `DBNull` | `NULL` | `NULL` |
-| `bool` | `TRUE` / `FALSE` | `TRUE` |
-| `int`, `long`, `short` | number literal | `42` |
-| `float`, `double` | number literal | `3.14` |
-| `decimal` | number literal | `3.14` |
-| `string` | `'escaped'` | `'hello'` |
-| `DateTime` | `'yyyy-MM-dd HH:mm:ss.ffffff'` | `'2024-01-15 10:30:00.000000'` |
-| `DateOnly` | `'yyyy-MM-dd'` | `'2024-01-15'` |
-| `TimeOnly` | `'HH:mm:ss'` | `'14:30:00'` |
-| `TimeSpan` | `'HH:mm:ss'` | `'14:30:00'` |
-| `byte[]` | `x'hex'` | `x'deadbeef'` |
-| `Guid` | `'guid'` | `'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'` |
-| `char` | `'c'` (escaped) | `'a'` |
+| C# value | SQL literal | Notes |
+|---|---|---|
+| `null` / `DBNull` | `NULL` | |
+| `bool` | `TRUE` / `FALSE` | |
+| `byte`, `sbyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong` | invariant numeric text | |
+| `float`, `double` | invariant `G` text | Finite values only: `NaN`, `Infinity` and `-Infinity` are emitted unquoted and are not valid Netezza numeric literals. |
+| `decimal` | invariant numeric text | |
+| `string` | `'escaped'` | Single quotes are doubled (`'` → `''`); other characters are sent verbatim. |
+| `char` | `'c'` | A single quote is doubled. |
+| `DateTime` | `'yyyy-MM-dd HH:mm:ss.ffffff'` | Invariant culture, six fractional digits. |
+| `DateOnly` | `'yyyy-MM-dd'` | Invariant culture. |
+| `TimeOnly` | `'HH:mm:ss'` | No fractional seconds. |
+| `TimeSpan` | `'hh:mm:ss'` | Days are dropped and sub-second precision is not emitted. For values of 24 hours or more, or for fractional seconds, format explicitly or use a SQL interval expression. |
+| `byte[]` | `x'hex'` | Lower-case hexadecimal. |
+| `Guid` | `'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'` | `D` format. |
+| any other object | escaped `ToString()` text | Uses the current culture. Prefer an explicit supported type. |
 
-String values are escaped by doubling single quotes (`'` → `''`). Byte arrays are rendered as hex literals (`x'abcd'`).
+String values are enclosed in single quotes and embedded single quotes are
+doubled. Other characters, including backslashes, are not rewritten.
 
-## Using ADO.NET standard API
+## Using the ADO.NET standard API
 
 ```csharp
 using var cmd = conn.CreateCommand("SELECT :val::INTEGER");
@@ -71,14 +84,28 @@ cmd.Parameters.Add(p);
 using var reader = cmd.ExecuteReader();
 ```
 
-## Parameters are not persisted
+The `::INTEGER` cast is not treated as a parameter placeholder.
 
-Each execution rebuilds the SQL with current parameter values. Parameters are cleared after execution, so you must re-add them for each `Execute*` call.
+## Parameter lifetime
+
+Each execution rebuilds the SQL with the current parameter values. Executing a
+command does **not** clear its `Parameters` collection: running the same command
+again reuses the same values. Call `cmd.Parameters.Clear()` (or replace the
+values) before reusing a command for a different statement or a different set of
+bindings.
 
 ## SQL parsing details
 
-The `NzParameterHelper.SubstituteParameters` method uses a state-machine parser that:
-- Handles string literals (`'single quoted'`)
-- Handles identifiers (`"quoted"`, `"escaped""quote"`)
-- Handles line comments (`--`) and block comments (`/* */`)
-- Only replaces `:name`, `@name`, and `?` outside of literals and comments
+The `NzParameterHelper` parser is a state machine that skips these regions before
+looking for placeholders:
+
+- string literals (`'single quoted'`)
+- dollar-quoted strings (`$$...$$` and `$tag$...$tag$`)
+- quoted identifiers (`"quoted"`, `"escaped""quote"`)
+- line comments (`--`)
+- block comments (`/* */`)
+- PostgreSQL-style `::` casts
+
+Only `:name`, `@name` and `?` outside those regions are replaced. In
+particular, a colon inside a string literal, a comment, a dollar-quoted body or
+a `::` cast is left untouched.

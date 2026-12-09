@@ -95,4 +95,3 @@ tokens apply to both paths.
 - Server log payloads (`.nzlog` / `.nzbad`) are drained without creating local
   files during a bulk transfer, so a load failure is reported through the
   normal statement error.
-*** End Patch

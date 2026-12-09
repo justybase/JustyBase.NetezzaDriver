@@ -21,7 +21,7 @@ dotnet run --project src\examples\JustyBase.NetezzaDriver.Examples.Dapper -c Rel
 ```
 
 The walkthrough creates a session-scoped temporary table, inserts rows with a
-Dapper batch, maps a strongly typed result, exercises anonymous and
+Dapper multi-execute call (one command per row, not a server-side batch), maps a strongly typed result, exercises anonymous and
 `DynamicParameters` filters, `IN` list expansion, aggregates, updates and
 commit/rollback transactions. The temp table disappears when the connection
 closes.
@@ -42,8 +42,9 @@ closes.
   not build SQL by concatenating user input yourself.
 - Only input parameters are supported. `ParameterDirection.Output`,
   `ReturnValue` and stored-procedure parameter conventions are not available.
-- The reader exposes one result set. Dapper's `QueryMultiple` (which relies on
-  multiple result sets) is not supported; one-result-set multi-mapping is fine.
+- Dapper's `QueryMultiple` works through `NzDataReader.NextResult()`, including
+  multiple statements in one command. The walkthrough focuses on single-result
+  queries; multi-mapping within one result set is also fine.
 - `CommandType.StoredProcedure` is not a Netezza concept; use text commands.
 - Dapper.Contrib's identity/insert conventions are not demonstrated here;
   prefer explicit SQL for predictable behavior.
