@@ -8,7 +8,7 @@
 	<IsAotCompatible>true</IsAotCompatible>
 	<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 	<Title>ADO.NET driver for IBM Netezza</Title>
-	<Version>1.12.3</Version>
+	<Version>1.12.4</Version>
 	<Description>Pure managed ADO.NET driver for IBM Netezza Performance Server (NPS): synchronous and asynchronous queries, streaming, connection pooling, TLS, catalog metadata, timeouts and structured server diagnostics. No ODBC bridge or native client required.</Description>
 	<PackageProjectUrl>https://github.com/justybase/JustyBase.NetezzaDriver</PackageProjectUrl>
 	<PackageReadmeFile>README.md</PackageReadmeFile>
@@ -16,7 +16,7 @@
 	<RepositoryUrl>https://github.com/justybase/JustyBase.NetezzaDriver</RepositoryUrl>
 	<Authors>Krzysztof Duśko</Authors>
 	<PackageTags>netezza;nps;ado.net;database;sql;driver;dotnet</PackageTags>
-	<PackageReleaseNotes>1.12.3: cross-driver sslmode (disable/prefer/require/verify-ca/verify-full) with a CA bundle instead of a client certificate, CharVarcharEncoding=latin1/utf8 for DBOS CHAR/VARCHAR, deterministic NUMERIC typing (decimal up to 28 digits, exact string above), ReadCommitted-only transactions, zero FieldCount for non-query readers, schema caches invalidated on NextResult, server-auth EKU enforcement for custom CAs, faster async reads of buffered rows, and invariant parsing of exact NUMERIC catalog text.</PackageReleaseNotes>
+	<PackageReleaseNotes>1.12.4: cancellation is serialized per connection, uses ConnectAsync, adds CancelQueryAsync, and drains the backend response when a caller token cancels; CommandTimeout now uses one deadline for sync/async commands and streaming readers; concurrent commands on one connection fail with a clear error instead of corrupting the protocol; NzTransaction implements CommitAsync/RollbackAsync/DisposeAsync and commands validate their transaction. Also includes verbatim CHAR/NCHAR padding, invariant numeric parsing, SendClientOsUser round-tripping and TIMETZ +00 rendering.</PackageReleaseNotes>
 	<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
 	 <!--<PackageLicenseFile>LICENSE</PackageLicenseFile>-->
 	<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>
