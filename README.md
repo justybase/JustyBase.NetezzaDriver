@@ -516,11 +516,11 @@ dotnet test ./src/JustyBase.NetezzaDriver.Tests/JustyBase.NetezzaDriver.Tests.cs
 pwsh ./eng/check-coverage.ps1 -ResultsDirectory TestResults/coverage
 ```
 
-The coverage script enforces two gates: 70% for the offline protocol primitives
-(decoders, reader and parameter formatting) and a ratcheting 55% floor for the
-whole driver. Bulk copy, external tables and catalog DDL need a live appliance
-and are covered by the conformance profile rather than by offline line
-coverage.
+The coverage script enforces three gates: 75% line coverage for the offline
+protocol primitives (decoders, reader and parameter formatting), a ratcheting
+60% line floor for the whole driver, and 50% branch coverage. Bulk copy,
+external tables and catalog DDL need a live appliance and are covered by the
+conformance profile rather than by offline line coverage.
 
 ## Cross-driver conformance
 

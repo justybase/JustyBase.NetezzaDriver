@@ -45,6 +45,13 @@ dotnet test .\src\JustyBase.NetezzaDriver.Tests\JustyBase.NetezzaDriver.Tests.cs
 pwsh .\eng\check-coverage.ps1 -ResultsDirectory TestResults\coverage
 ```
 
+Nightly jobs (`.github/workflows/nightly.yml`, not part of the PR gate) run
+an extended fuzz campaign (`NZ_FUZZ_ITERATIONS=100000`), live integration
+tests when `NZ_DEV_*` secrets are configured, an experimental Stryker
+mutation run over the protocol primitives, and a replay-benchmark baseline
+capture. Test collections run in parallel in the Unit suite; classes that
+share the live appliance stay in the `Sequential` collection.
+
 Offline conformance (handshake failures, no appliance):
 
 ```powershell

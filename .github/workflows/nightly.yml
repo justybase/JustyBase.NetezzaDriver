@@ -1,0 +1,153 @@
+name: nightly
+
+# Scheduled jobs that are too long, too variable, or need a live appliance
+# for the per-push CI gate. The hard PR/push gates live in ci.yml; this
+# workflow is about depth and signal, not about blocking merges:
+#   * long-fuzz        - BLOCKING within this workflow (seeded fuzz x400 CI)
+#   * live-integration - runs only when NZ_DEV_* secrets are configured
+#   * mutation         - experimental/non-blocking (see note in job)
+#   * perf-replay      - non-blocking baseline capture (shared-runner noise)
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  long-fuzz:
+    name: Long fuzz campaign
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+
+      - name: Run extended ProtocolFuzzTests
+        env:
+          NZ_FUZZ_ITERATIONS: "100000"
+        run: >
+          dotnet test ./src/JustyBase.NetezzaDriver.Tests/JustyBase.NetezzaDriver.Tests.csproj
+          -c Release -f net10.0 --filter "FullyQualifiedName~ProtocolFuzzTests"
+          --nologo
+
+  live-integration:
+    name: Live integration (nightly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Check appliance secrets
+        id: live
+        env:
+          NZ_DEV_HOST: ${{ secrets.NZ_DEV_HOST }}
+        run: |
+          if [ -n "$NZ_DEV_HOST" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::NZ_DEV_HOST secret is not set; skipping live integration. Configure NZ_DEV_HOST/NZ_DEV_PORT/NZ_DEV_DB/NZ_DEV_USER/NZ_DEV_PASSWORD repository secrets (appliance must be reachable from the runner; use a self-hosted runner for private appliances)."
+          fi
+
+      - uses: actions/setup-dotnet@v6.1.0
+        if: steps.live.outputs.enabled == 'true'
+        with:
+          dotnet-version: |
+            10.0.x
+
+      - name: Restore
+        if: steps.live.outputs.enabled == 'true'
+        run: dotnet restore ./src/JustyBase.NetezzaDriver.Tests/JustyBase.NetezzaDriver.Tests.csproj
+
+      - name: Run integration tests against live appliance
+        if: steps.live.outputs.enabled == 'true'
+        env:
+          NZ_DEV_HOST: ${{ secrets.NZ_DEV_HOST }}
+          NZ_DEV_PORT: ${{ secrets.NZ_DEV_PORT }}
+          NZ_DEV_DB: ${{ secrets.NZ_DEV_DB }}
+          NZ_DEV_DATABASE: ${{ secrets.NZ_DEV_DB }}
+          NZ_DEV_USER: ${{ secrets.NZ_DEV_USER }}
+          NZ_DEV_PASSWORD: ${{ secrets.NZ_DEV_PASSWORD }}
+        run: >
+          dotnet test ./src/JustyBase.NetezzaDriver.Tests/JustyBase.NetezzaDriver.Tests.csproj
+          -c Release -f net10.0 --filter "Category=Integration"
+          --logger "console;verbosity=minimal"
+
+  mutation:
+    # EXPERIMENTAL / non-blocking. Pilot run (2026-12-09, Stryker 5.2.0):
+    # per-test coverage capture fails against the xUnit v3 test project, so
+    # Stryker falls back to full-suite runs per mutant and parallel sessions
+    # race on the swapped assembly - the reported score is not trustworthy
+    # yet. The job keeps producing HTML/JSON reports nightly until coverage
+    # capture works; do not treat the score as a gate until then.
+    name: Mutation testing (experimental)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+
+      - name: Install Stryker
+        run: dotnet tool install -g dotnet-stryker --version 5.2.0
+
+      - name: Run Stryker (ProtocolLengthValidator + NzReadBuffer)
+        working-directory: ./src/JustyBase.NetezzaDriver.Tests
+        run: dotnet-stryker --config-file ../../stryker-config.json --break-at 0
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: stryker-report
+          path: ./src/JustyBase.NetezzaDriver.Tests/StrykerOutput/**/reports/*
+          if-no-files-found: warn
+
+  perf-replay:
+    # Baseline capture only: shared GitHub runners are too noisy for a hard
+    # perf gate (see PERFORMANCE.md methodology). The deterministic
+    # allocation regression gate lives in the Unit suite
+    # (NzReplayTests.Replay_DimDateSyncRead_AllocationsStayWithinBudget).
+    name: Perf replay baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Run ReplayReaderBench (Sync_GetValue family)
+        run: >
+          dotnet run -c Release -f net10.0
+          --project ./src/JustyBase.NetezzaDriver.Benchmarks
+          -- --filter "*ReplayReaderBench.Sync_GetValue*"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: benchmark-results
+          path: ./BenchmarkDotNet.Artifacts
+          if-no-files-found: warn

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker-net/master/src/Stryker.CLI/Stryker.CLI/schema/stryker-config.json",
+  "stryker-config": {
+    "reporters": ["html", "json", "progress"],
+    "project": "JustyBase.NetezzaDriver.csproj",
+    "target-framework": "net10.0",
+    "configuration": "Release",
+    "mutate": [
+      "**/ProtocolLengthValidator.cs",
+      "**/NzReadBuffer.cs"
+    ],
+    "thresholds": {
+      "high": 80,
+      "low": 60,
+      "break": 50
+    },
+    "concurrency": 4,
+    "test-case-filter": "Category=Unit"
+  }
+}

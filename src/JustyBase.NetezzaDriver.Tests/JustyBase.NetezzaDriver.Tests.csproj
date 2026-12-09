@@ -5,8 +5,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
-    <!-- Force sequential test execution -->
-    <ParallelizeTestCollections>false</ParallelizeTestCollections>
+    <!-- Collections run in parallel; live-appliance classes share the
+         "Sequential" collection definition and stay serialized with each other. -->
+    <ParallelizeTestCollections>true</ParallelizeTestCollections>
     <ParallelizeAssembly>false</ParallelizeAssembly>
   </PropertyGroup>	
   <ItemGroup>

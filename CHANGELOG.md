@@ -41,6 +41,13 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
 - CI gained a NativeAOT smoke job (publishes and runs
   `tools/JustyBase.NetezzaDriver.AotSmoke`) and an ApiCompat gate against
   the shipped 1.12.3 package.
+- Test-depth pass: coverage gates raised (60% overall line / 75% protocol
+  primitives / 50% branch, published to Codecov), test collections now run
+  in parallel (live-appliance classes remain serialized in the `Sequential`
+  collection), a deterministic allocation regression gate covers the
+  synchronous decode path, and a nightly workflow adds an extended fuzz
+  campaign, gated live-integration runs, an experimental mutation run and a
+  replay-benchmark baseline capture.
 
 ### Tests
 
