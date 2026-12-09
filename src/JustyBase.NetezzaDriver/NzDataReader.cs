@@ -45,7 +45,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         }
     }
 
-    /// <summary>This.</summary>
+    /// <summary>Wraps an executed command and exposes its result set.</summary>
     public NzDataReader(NzCommand nzCommand) : this(nzCommand, initializeReader: true)
     {
     }

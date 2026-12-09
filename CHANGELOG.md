@@ -11,18 +11,27 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
   account to the appliance; the session then shows an empty
   `_V_SESSION.CLIENT_OS_USERNAME` and everything else behaves identically.
 
-### Fixed
+### Changed
 
-- DBOS `CHAR` values are no longer trimmed: the server's blank padding is part
-  of the value and is now returned verbatim, matching the Python and Java
-  drivers.
+- **Consumer-visible:** DBOS `CHAR` values are no longer trimmed. The server's
+  blank padding is part of the value and is now returned verbatim, matching the
+  Python and Java drivers. Code that compares `CHAR` values against unpadded
+  literals should trim explicitly (`GetString(i).TrimEnd(' ')` or `TRIM` in
+  SQL).
+
+### Documentation
+
+- Array-typed and JSON/JSONB columns are now documented as not decoded
+  element-wise; they surface as their raw payload text (no behaviour change).
+
+### Fixed
 
 - Wire-protocol and catalog numeric parsing now always uses the invariant
   culture. Values previously parsed under the process culture could be
   misread on comma-decimal locales.
-- Array-typed and JSON/JSONB columns are now documented as not decoded
-  element-wise; they surface as their raw payload text (no behaviour change).
-
+- `NzConnection.ConnectionString` and `SafeConnectionString` now round-trip
+  `SendClientOsUser=False`; previously the key was omitted and re-parsed as
+  the default `True`, silently re-enabling the disclosure.
 - `TIMETZ` with a stored zero zone rendered as `-00`. Netezza normalises
   `-00` to `+00` (`'12:34:56-00'::TIMETZ = '12:34:56+00'::TIMETZ` is true),
   so a zero zone now renders as `+00`. Every other offset was already
@@ -52,6 +61,9 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
 ### Tests
 
 - `DateTypesTests` and `WireReplayTests` now pin `+00` for a zero zone.
+- `ClientOsUserDisclosureTests` pin both disclosure paths: the version-4
+  handshake field must be empty when `SendClientOsUser=false`, and the
+  client-info statement must omit the `OS Username:` marker.
 
 ## 1.12.3
 

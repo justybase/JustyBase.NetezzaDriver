@@ -15,7 +15,7 @@ public sealed class PooledNzConnection : IAsyncDisposable
     /// <summary>Gets the physical connection owned by this lease. Do not dispose it directly; dispose the lease instead.</summary>
     public NzConnection Connection { get; }
 
-    /// <summary>Dispose asynchronously.</summary>
+    /// <summary>Returns the leased connection to the pool. Subsequent calls are no-ops.</summary>
     public async ValueTask DisposeAsync()
     {
         if (_returned)

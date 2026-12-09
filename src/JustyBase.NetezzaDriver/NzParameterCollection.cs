@@ -16,7 +16,7 @@ public sealed class NzParameterCollection : DbParameterCollection
     /// <inheritdoc/>
     public override object SyncRoot => this;
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or replaces the parameter at the specified index.</summary>
     public new NzParameter this[int index]
     {
         get => _parameters[index];
@@ -27,7 +27,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         }
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or replaces the parameter with the specified name (case-insensitive).</summary>
     public new NzParameter this[string name]
     {
         get => this[IndexOf(name)];

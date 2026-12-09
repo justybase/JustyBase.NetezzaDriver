@@ -9,7 +9,7 @@ namespace JustyBase.NetezzaDriver;
 /// </summary>
 public sealed class NzFactory : DbProviderFactory
 {
-    /// <summary>New.</summary>
+    /// <summary>Gets the singleton factory instance.</summary>
     public static readonly NzFactory Instance = new();
 
     private NzFactory()

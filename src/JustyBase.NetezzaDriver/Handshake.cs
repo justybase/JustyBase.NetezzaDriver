@@ -1233,7 +1233,7 @@ internal sealed class Handshake
         return false;
     }
 
-    private async Task<bool> ConnSendHandshakeVersion4Async(int? hsVersion, string user, object? pgOptions, CancellationToken cancellationToken = default)
+    internal async Task<bool> ConnSendHandshakeVersion4Async(int? hsVersion, string user, object? pgOptions, CancellationToken cancellationToken = default)
     {
         byte[] userBytes = Encoding.UTF8.GetBytes(user);
         short information = HSV2_USER;

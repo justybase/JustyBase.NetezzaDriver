@@ -8,24 +8,24 @@ public sealed class NetezzaException : DbException
     private static readonly IReadOnlyDictionary<char, string> EmptyDiagnostics =
         new System.Collections.ObjectModel.ReadOnlyDictionary<char, string>(new Dictionary<char, string>());
 
-    /// <summary>This.</summary>
+    /// <summary>Initializes a new instance with an empty message.</summary>
     public NetezzaException() : this(string.Empty) { }
 
-    /// <summary>Base.</summary>
+    /// <summary>Initializes a new instance with the specified message.</summary>
     public NetezzaException(string msg) : base(msg)
     {
         RawResponse = msg;
         Diagnostics = EmptyDiagnostics;
     }
 
-    /// <summary>Base.</summary>
+    /// <summary>Initializes a new instance with the specified message and inner exception.</summary>
     public NetezzaException(string msg, Exception exception) : base(msg, exception)
     {
         RawResponse = msg;
         Diagnostics = EmptyDiagnostics;
     }
 
-    /// <summary>This.</summary>
+    /// <summary>Wraps an existing exception with an empty message.</summary>
     public NetezzaException(Exception exception) : this(string.Empty, exception) { }
 
     internal NetezzaException(BackendDiagnosticResponse response) : base(response.Message)
@@ -59,11 +59,11 @@ public sealed class NetezzaException : DbException
 /// <summary>Exception raised when the driver detects a misuse of its public interface.</summary>
 public sealed class InterfaceException : DbException
 {
-    /// <summary>Base.</summary>
+    /// <summary>Initializes a new instance with an empty message.</summary>
     public InterfaceException() : base() { }
-    /// <summary>Base.</summary>
+    /// <summary>Initializes a new instance with the specified message.</summary>
     public InterfaceException(string msg) : base(msg) { }
-    /// <summary>Base.</summary>
+    /// <summary>Initializes a new instance with the specified message and inner exception.</summary>
     public InterfaceException(string msg, Exception exception) : base(msg, exception) { }
 }
 

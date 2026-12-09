@@ -723,22 +723,21 @@ public sealed class NzReplayTests
     /// <summary>
     /// Allocation regression gate: a full synchronous decode-only read of the
     /// dimdate fixture (3652 x 19, no GetValue calls) must stay within budget.
-    /// Measured per-thread after a warm-up pass; the replay server runs on
-    /// other threads and does not pollute the counter. The budget carries
-    /// headroom over the measured baseline so runtime/version jitter does not
-    /// flake, while a regression that reintroduces per-row allocations trips
-    /// it immediately.
+    /// The connection and command are created before the measurement window
+    /// and a warm-up pass primes JIT and pools, so only the row loop (decode +
+    /// reader bookkeeping) is counted. Measured per-thread; the replay server
+    /// runs on other threads and does not pollute the counter.
     /// </summary>
     [Fact]
     public async Task Replay_DimDateSyncRead_AllocationsStayWithinBudget()
     {
         var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
         await using var server = StartServer(fixture);
+        using var connection = OpenConnection(server.Port);
+        using var command = connection.CreateCommand(fixture.Query);
 
         int ReadAll()
         {
-            using var connection = OpenConnection(server.Port);
-            using var command = connection.CreateCommand(fixture.Query);
             using var reader = command.ExecuteReader();
             int rows = 0;
             while (reader.Read())
@@ -757,12 +756,13 @@ public sealed class NzReplayTests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(fixture.ExpectedRows, rows);
-        // Baseline measured on net10.0: 49,696 bytes. Budget = 128 KiB gives
-        // >2.5x headroom for runtime/TFM variance while still catching a
-        // per-row allocation regression over 3652 rows.
-        const long BudgetBytes = 128 * 1024;
+        // Baseline: ~18 KiB of row-loop allocations on net10.0/Windows for
+        // 3652 x 19 rows. Budget = 64 KiB keeps >3x headroom for runtime/TFM
+        // variance while still catching a per-row allocation regression
+        // (one extra 16-byte allocation per row would add ~58 KiB here).
+        const long BudgetBytes = 64 * 1024;
         Assert.True(allocated <= BudgetBytes,
-            $"dimdate sync decode allocated {allocated} bytes (budget {BudgetBytes})");
+            $"dimdate sync row loop allocated {allocated} bytes (budget {BudgetBytes})");
     }
 
     private static NzReplayServer StartServer(NzReplayFixture fixture) => NzReplayServer.Start(fixture);

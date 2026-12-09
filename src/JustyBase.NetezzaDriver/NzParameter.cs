@@ -21,10 +21,10 @@ public sealed class NzParameter : DbParameter
     private string? _sourceColumn;
     private DataRowVersion _sourceVersion = DataRowVersion.Current;
 
-    /// <summary>Nz parameter.</summary>
+    /// <summary>Creates an unnamed parameter.</summary>
     public NzParameter() { }
 
-    /// <summary>Nz parameter.</summary>
+    /// <summary>Creates a named parameter with the given value; the <see cref="DbType"/> is inferred from it.</summary>
     public NzParameter(string? name, object? value)
     {
         _parameterName = name;
@@ -35,14 +35,14 @@ public sealed class NzParameter : DbParameter
         }
     }
 
-    /// <summary>Nz parameter.</summary>
+    /// <summary>Creates a named parameter with an explicit <see cref="DbType"/>.</summary>
     public NzParameter(string? name, DbType dbType)
     {
         _parameterName = name;
         _dbType = dbType;
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets whether this parameter binds to a positional <c>?</c> placeholder instead of by name.</summary>
     public bool IsPositional
     {
         get => _isPositional;

@@ -285,4 +285,20 @@ public sealed class ConnectionOptionsTests
         Assert.Contains("SendClientOsUser=False", safe, StringComparison.Ordinal);
         Assert.Contains("Password=********", safe, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void SendClientOsUser_SurvivesTheConnectionRoundTrip()
+    {
+        // Regression: the option is a privacy control, so it must not be
+        // silently reverted to true when a live connection re-serializes its
+        // own connection string (same pattern as the TLS round-trip tests).
+        using var connection = new NzConnection($"{BaseConnectionString};SendClientOsUser=false");
+
+        Assert.Contains("SendClientOsUser=False", connection.ConnectionString, StringComparison.Ordinal);
+        Assert.Contains("SendClientOsUser=False", connection.SafeConnectionString, StringComparison.Ordinal);
+        Assert.DoesNotContain("Password=secret", connection.SafeConnectionString, StringComparison.Ordinal);
+
+        using var reparsed = new NzConnection(connection.ConnectionString);
+        Assert.False(reparsed.SendClientOsUser);
+    }
 }

@@ -46,7 +46,10 @@ public sealed class NzConnectionPool : IAsyncDisposable
     private TaskCompletionSource? _returnsDrained;
     private readonly Task _maintenanceTask;
 
-    /// <summary>Nz connection pool.</summary>
+    /// <summary>
+    /// Initializes a pool from individual credentials and sizing options, and
+    /// starts its background maintenance loop.
+    /// </summary>
     public NzConnectionPool(string host, string database, string user, string password,
         int port = 5480, int minPoolSize = 0, int maxPoolSize = 10,
         int connectionIdleTimeoutSeconds = 30, int connectionLifetimeSeconds = 0)
@@ -79,7 +82,11 @@ public sealed class NzConnectionPool : IAsyncDisposable
         _maintenanceTask = Task.Run(() => RunMaintenanceLoopAsync(_disposeCts.Token));
     }
 
-    /// <summary>Nz connection pool.</summary>
+    /// <summary>
+    /// Initializes a pool from a fully configured builder. Connection-level
+    /// options (TLS, encoding, timeout, bulk insert, OS-user disclosure) are
+    /// copied to every physical connection; pool-sizing keys are consumed here.
+    /// </summary>
     public NzConnectionPool(NzConnectionStringBuilder builder)
         : this(builder.Host, builder.Database, builder.UserName, builder.Password,
               builder.Port, builder.MinPoolSize, builder.MaxPoolSize,

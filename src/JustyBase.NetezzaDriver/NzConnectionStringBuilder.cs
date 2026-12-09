@@ -22,7 +22,10 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
     private static readonly string[] PasswordKeys = ["Password", "Pwd"];
     private static readonly string[] HostKeys = ["Host", "Server"];
 
-    /// <summary>Nz connection string builder.</summary>
+    /// <summary>
+    /// Creates a builder populated with the driver defaults (port 5480,
+    /// pooling sizes, validation interval and so on).
+    /// </summary>
     public NzConnectionStringBuilder()
     {
         Host = string.Empty;
@@ -52,35 +55,35 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         ConnectionString = NormalizeLegacyBraces(connectionString);
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the appliance host name or IP address.</summary>
     public string Host
     {
         get => GetString(HostKeys, string.Empty);
         set => this["Host"] = value;
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the initial database.</summary>
     public string Database
     {
         get => GetString("Database", string.Empty);
         set => this["Database"] = value;
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the login user name (the <c>User</c> key).</summary>
     public string UserName
     {
         get => GetString(UserKeys, string.Empty);
         set => this["User"] = value;
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the login password. Redact it before logging (see <see cref="SafeConnectionString"/>).</summary>
     public string Password
     {
         get => GetString(PasswordKeys, string.Empty);
         set => this["Password"] = value;
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the SQL port (5480 by default).</summary>
     public int Port
     {
         get => GetInt("Port", 5480);
@@ -110,28 +113,28 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         set => this["Pooling"] = value.ToString();
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the minimum number of idle connections <see cref="NzConnectionPool"/> maintains.</summary>
     public int MinPoolSize
     {
         get => GetInt("MinPoolSize", 0);
         set => this["MinPoolSize"] = value.ToString(CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the maximum number of physical connections <see cref="NzConnectionPool"/> may hold.</summary>
     public int MaxPoolSize
     {
         get => GetInt("MaxPoolSize", 10);
         set => this["MaxPoolSize"] = value.ToString(CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the idle timeout (seconds) after which the pool closes a connection.</summary>
     public int ConnectionIdleTimeout
     {
         get => GetInt("ConnectionIdleTimeout", 30);
         set => this["ConnectionIdleTimeout"] = value.ToString(CultureInfo.InvariantCulture);
     }
 
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>Gets or sets the maximum pooled connection age in seconds; 0 (the default) means unlimited.</summary>
     public int ConnectionLifetime
     {
         get => GetInt("ConnectionLifetime", 0);
@@ -259,12 +262,13 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
     /// </summary>
     /// <remarks>
     /// Defaults to <c>true</c>, which is the historical behaviour: the value was
-    /// always sent. Netezza has no protocol field for it - the server extracts
-    /// it from the text of a statement the driver issues - so this is a
-    /// disclosure control, not a protocol switch. Set it to <c>false</c> on
-    /// clients where the local account name must not leave the machine; the
-    /// session then shows an empty <c>CLIENT_OS_USERNAME</c> and everything else
-    /// behaves identically.
+    /// always sent. NPS populates <c>CLIENT_OS_USERNAME</c> from the text of a
+    /// statement the driver issues, so this is primarily a disclosure control
+    /// rather than a protocol switch; the handshake
+    /// <c>HSV2_CLIENT_OS_USER</c> field is emptied as well. Set it to
+    /// <c>false</c> on clients where the local account name must not leave the
+    /// machine; the session then shows an empty <c>CLIENT_OS_USERNAME</c> and
+    /// everything else behaves identically.
     /// </remarks>
     public bool SendClientOsUser
     {
@@ -272,7 +276,7 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         set => this["SendClientOsUser"] = value.ToString();
     }
 
-    /// <summary>Initializes a new instance of the ToSafeString class.</summary>
+    /// <summary>Gets the connection string with the password replaced by a fixed mask; safe to write to logs.</summary>
     public string SafeConnectionString => ToSafeString();
 
     /// <inheritdoc/>

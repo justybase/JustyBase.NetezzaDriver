@@ -217,7 +217,7 @@ public sealed partial class NzConnection
         }
     }
 
-    /// <summary>Represents a void.</summary>
+    /// <summary>Represents the method that handles the <see cref="NoticeReceived"/> event.</summary>
     public delegate void NzNoticeEventHandler(object sender, NzNoticeEventArgs e);
     /// <summary>Occurs when the server sends a notice message during command execution.</summary>
     public event NzNoticeEventHandler? NoticeReceived;
@@ -239,7 +239,10 @@ public sealed partial class NzConnection
     }
 
     private TimeSpan _defaultCommandTimeout = TimeSpan.FromSeconds(60);
-    /// <summary>Gets or sets the corresponding value.</summary>
+    /// <summary>
+    /// Gets or sets the default timeout inherited by commands created through
+    /// this connection. Assigning it also updates <see cref="CommandTimeout"/>.
+    /// </summary>
     public TimeSpan DefaultCommandTimeout
     {
         get => _defaultCommandTimeout;
@@ -249,7 +252,11 @@ public sealed partial class NzConnection
             CommandTimeout = value;
         }
     }
-    /// <summary>Initializes a new instance of the FromSeconds class.</summary>
+    /// <summary>
+    /// Gets or sets the command timeout applied to executions on this
+    /// connection. Commands that set their own <see cref="NzCommand.CommandTimeout"/>
+    /// take precedence. <see cref="Timeout.InfiniteTimeSpan"/> disables it.
+    /// </summary>
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(60);
     /// <summary>
     /// Gets whether external-table transfers are enabled for <see cref="NzBulkCopy"/>.
@@ -258,7 +265,7 @@ public sealed partial class NzConnection
     public bool BulkInsertEnabled => _bulkInsertEnabled;
 
     private NzMetadata? _metadata;
-    /// <summary>Nz metadata.</summary>
+    /// <summary>Gets the catalog introspection API bound to this connection.</summary>
     public NzMetadata Meta => _metadata ??= new NzMetadata(this);
 
     /// <inheritdoc/>
@@ -309,6 +316,7 @@ public sealed partial class NzConnection
             Timeout = (int)ConnectionTimeoutDuration.TotalSeconds,
             LoggerFactory = _loggerFactory,
             BulkInsert = _bulkInsertEnabled,
+            SendClientOsUser = _sendClientOsUser,
         };
 
         if (_sslMode is { } sslMode)
@@ -518,7 +526,7 @@ public sealed partial class NzConnection
         return response;
     }
 
-    /// <summary>Execute asynchronously.</summary>
+    /// <summary>Executes <paramref name="query"/> asynchronously and returns whether a result was produced.</summary>
     public async Task<bool> ExecuteAsync(NzCommand nzCommand, string query, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -634,7 +642,7 @@ public sealed partial class NzConnection
         return rdr;
     }
 
-    /// <summary>Execute reader asynchronously.</summary>
+    /// <summary>Executes <paramref name="query"/> asynchronously and returns a streaming reader over its result set.</summary>
     public async Task<NzDataReader> ExecuteReaderAsync(NzCommand nzCommand, string query, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();

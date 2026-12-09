@@ -93,14 +93,14 @@ public sealed class NzCommand : DbCommand
         _connection = null!;
     }
 
-    /// <summary>Nz command.</summary>
+    /// <summary>Initializes a command bound to <paramref name="connection"/>.</summary>
     public NzCommand(NzConnection connection)
     {
         _noticesView = _notices.AsReadOnly();
         _connection = connection;
         connection.SetNzCommand(this);
     }
-    /// <summary>Nz command.</summary>
+    /// <summary>Initializes a command with the given SQL text, bound to <paramref name="connection"/>.</summary>
     public NzCommand(string sql, NzConnection connection)
     {
         _noticesView = _notices.AsReadOnly();

@@ -153,7 +153,12 @@ public sealed partial class NzConnection : DbConnection
         _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
     }
 
-    /// <summary>Nz connection.</summary>
+    /// <summary>
+    /// Initializes a connection from individual credentials.
+    /// <paramref name="securityLevel"/> selects the TLS policy (by default
+    /// <see cref="SecurityLevelCode.PreferredUnsecured"/>) and
+    /// <paramref name="sslCerFilePath"/> optionally supplies a CA bundle.
+    /// </summary>
     public NzConnection(string user, string password, string host, string database,
         int port = 5480, SecurityLevelCode securityLevel = SecurityLevelCode.PreferredUnsecured, string? sslCerFilePath = null, ILoggerFactory? loggerFactory = null)
     {
@@ -169,7 +174,12 @@ public sealed partial class NzConnection : DbConnection
         _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
     }
 
-    /// <summary>Nz connection.</summary>
+    /// <summary>
+    /// Initializes a connection from a connection string. The
+    /// <paramref name="securityLevel"/> and <paramref name="sslCerFilePath"/>
+    /// arguments are fallbacks used only when the connection string does not
+    /// specify the corresponding option.
+    /// </summary>
     public NzConnection(string connectionString, SecurityLevelCode securityLevel = SecurityLevelCode.PreferredUnsecured, string? sslCerFilePath = null, ILoggerFactory? loggerFactory = null)
     {
         var parameters = ParseConnectionString(connectionString);
@@ -181,7 +191,11 @@ public sealed partial class NzConnection : DbConnection
         _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
     }
 
-    /// <summary>Nz connection.</summary>
+    /// <summary>
+    /// Initializes a connection from a connection string, overriding the
+    /// database and the command timeout. <paramref name="database"/> takes
+    /// precedence over the connection-string <c>Database</c> key.
+    /// </summary>
     public NzConnection(string connectionString, string database, int commandTimeoutSec, SecurityLevelCode securityLevel = SecurityLevelCode.PreferredUnsecured, string? sslCerFilePath = null, ILoggerFactory? loggerFactory = null)
     {
         var parameters = ParseConnectionString(connectionString);
@@ -430,7 +444,7 @@ public sealed partial class NzConnection : DbConnection
     }
 
 
-    /// <summary>Initializes a new instance of the FromSeconds class.</summary>
+    /// <summary>Gets or sets the connect timeout applied when opening a physical session.</summary>
     public TimeSpan ConnectionTimeoutDuration { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <inheritdoc/>
@@ -606,6 +620,28 @@ public sealed partial class NzConnection : DbConnection
     }
 
     /// <summary>
+    /// Builds the statement the driver issues after login. NPS does not
+    /// populate <c>_V_SESSION.CLIENT_OS_USERNAME</c> from the handshake: it
+    /// scrapes "OS Username: &lt;value&gt;" out of statement text, so omitting
+    /// the marker is what keeps the local account private on this path.
+    /// Internal so unit tests can pin both shapes without a live appliance.
+    /// </summary>
+    internal static string BuildClientInfoQuery(bool sendClientOsUser)
+    {
+        var systemArch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
+        string procArch = systemArch == System.Runtime.InteropServices.Architecture.X64 ? "AMD64" : "other";
+        string osUsername = sendClientOsUser
+            ? $@",
+        'OS Username: {Environment.UserName}'"
+            : string.Empty;
+
+        return $@"select version(),
+        'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}',
+        '{procArch}',
+        'OS Platform: {Environment.OSVersion}'{osUsername}";
+    }
+
+    /// <summary>
     /// Sends initial connection queries to setup database session
     /// </summary>
     private bool ConnSendQuery(string dateStyle = "ISO")
@@ -624,26 +660,7 @@ public sealed partial class NzConnection : DbConnection
         if (!Execute(_nzCommand, query))
             return false;
 
-        var systemArch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
-        string procArch = systemArch == System.Runtime.InteropServices.Architecture.X64 ? "AMD64" : "other";
-
-        // Netezza has no handshake field for the client OS account: the server
-        // scrapes "OS Username: <value>" out of statement text and copies it into
-        // _V_SESSION.CLIENT_OS_USERNAME. This statement is where the historical
-        // driver supplied it, so honouring SendClientOsUser here is what actually
-        // controls the disclosure - omitting the marker is enough on its own.
-        string clientInfo = SendClientOsUser
-            ? $@"select version(), 
-        'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}', 
-        '{procArch}',
-        'OS Platform: {Environment.OSVersion}',
-        'OS Username: {Environment.UserName}'"
-            : $@"select version(), 
-        'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}', 
-        '{procArch}',
-        'OS Platform: {Environment.OSVersion}'";
-
-        _nzCommand.CommandText = clientInfo;
+        _nzCommand.CommandText = BuildClientInfoQuery(SendClientOsUser);
         using var rdr = _nzCommand.ExecuteReader();
 
         while (rdr.Read())
@@ -705,26 +722,7 @@ public sealed partial class NzConnection : DbConnection
         if (!await ExecuteAsync(_nzCommand, query, cancellationToken).ConfigureAwait(false))
             return false;
 
-        var systemArch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture;
-        string procArch = systemArch == System.Runtime.InteropServices.Architecture.X64 ? "AMD64" : "other";
-
-        // Netezza has no handshake field for the client OS account: the server
-        // scrapes "OS Username: <value>" out of statement text and copies it into
-        // _V_SESSION.CLIENT_OS_USERNAME. This statement is where the historical
-        // driver supplied it, so honouring SendClientOsUser here is what actually
-        // controls the disclosure - omitting the marker is enough on its own.
-        string clientInfo = SendClientOsUser
-            ? $@"select version(), 
-        'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}', 
-        '{procArch}',
-        'OS Platform: {Environment.OSVersion}',
-        'OS Username: {Environment.UserName}'"
-            : $@"select version(), 
-        'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}', 
-        '{procArch}',
-        'OS Platform: {Environment.OSVersion}'";
-
-        _nzCommand.CommandText = clientInfo;
+        _nzCommand.CommandText = BuildClientInfoQuery(SendClientOsUser);
         await using var rdr = await _nzCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await rdr.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -787,9 +785,14 @@ public sealed partial class NzConnection : DbConnection
     /// <summary>
     /// Whether the local operating-system account is disclosed to the appliance
     /// so that <c>_V_SESSION.CLIENT_OS_USERNAME</c> names the client login.
-    /// Settable per connection; <see cref="NzConnectionStringBuilder.SendClientOsUser"/>
-    /// or the <c>SendClientOsUser</c> connection-string key set the initial value.
+    /// <see cref="NzConnectionStringBuilder.SendClientOsUser"/> or the
+    /// <c>SendClientOsUser</c> connection-string key set the initial value.
     /// </summary>
+    /// <remarks>
+    /// The value is consumed while opening the session (handshake and the
+    /// client-info statement), so changing it on an already open connection has
+    /// no effect until the connection is reopened.
+    /// </remarks>
     public bool SendClientOsUser
     {
         get => _sendClientOsUser;
@@ -841,7 +844,7 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
-    /// <summary>Commit asynchronously.</summary>
+    /// <summary>Commits the current transaction, if one is open, asynchronously.</summary>
     public async Task CommitAsync(CancellationToken cancellationToken = default)
     {
         if (this.InTransaction)
@@ -863,7 +866,7 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
-    /// <summary>Rollback asynchronously.</summary>
+    /// <summary>Rolls back the current transaction, if one is open, asynchronously.</summary>
     public async Task RollbackAsync(CancellationToken cancellationToken = default)
     {
         if (this.InTransaction)
@@ -1519,7 +1522,7 @@ public sealed partial class NzConnection : DbConnection
 
     // CA1068: this overload is shipped public API since 1.x; moving the
     // CancellationToken last would be binary-breaking for existing callers.
-    /// <summary>Open asynchronously.</summary>
+    /// <summary>Opens the connection asynchronously, optionally with an explicit client type id and socket options.</summary>
     [SuppressMessage("Design", "CA1068:OpenAsync", Justification = "Shipped public API; reordering parameters would be binary-breaking.")]
     public async Task OpenAsync(ClientTypeId clientVersionId = ClientTypeId.SqlDotnet, CancellationToken cancellationToken = default, bool useBufferedStream = false, bool setSocketBufferSizes = false)
     {

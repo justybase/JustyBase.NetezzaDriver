@@ -504,7 +504,8 @@ The unit suite includes byte-exact replays of the shared golden wire corpus
 (`src/JustyBase.NetezzaDriver.TestSupport/Fixtures/Wire`), fault injection for
 errors, notices, command timeouts and truncated responses, and seeded
 property/fuzz tests. Set `NZ_FUZZ_ITERATIONS` to run longer fuzz campaigns
-locally; CI uses the default 250 iterations.
+locally; the per-push CI run uses the default 250 iterations and the nightly
+workflow runs 100,000.
 
 Quality gates mirror the Rust driver's CI:
 
