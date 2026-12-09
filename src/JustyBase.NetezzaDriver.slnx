@@ -5,5 +5,6 @@
   <Project Path="JustyBase.NetezzaDriver/JustyBase.NetezzaDriver.csproj" />
   <Project Path="../tools/JustyBase.NetezzaDriver.Conformance/JustyBase.NetezzaDriver.Conformance.csproj" />
   <Project Path="examples/JustyBase.NetezzaDriver.Examples/JustyBase.NetezzaDriver.Examples.csproj" />
+  <Project Path="examples/JustyBase.NetezzaDriver.Examples.Dapper/JustyBase.NetezzaDriver.Examples.Dapper.csproj" />
   <Project Path="../tools/JustyBase.NetezzaDriver.AotSmoke/JustyBase.NetezzaDriver.AotSmoke.csproj" />
 </Solution>

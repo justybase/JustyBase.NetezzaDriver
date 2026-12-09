@@ -23,6 +23,8 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
 - Array-typed and JSON/JSONB columns are now documented as not decoded
   element-wise; they surface as their raw payload text (no behaviour change).
+- Added a Dapper integration example covering typed queries, anonymous and
+  dynamic parameters, `IN` expansion, aggregates and transactions.
 
 ### Fixed
 
@@ -64,6 +66,9 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
 - `ClientOsUserDisclosureTests` pin both disclosure paths: the version-4
   handshake field must be empty when `SendClientOsUser=false`, and the
   client-info statement must omit the `OS Username:` marker.
+- `DapperCompatibilityTests` exercise Dapper's typed mapping, anonymous and
+  dynamic parameters, `IN` expansion, execute and scalar paths against the
+  replay fixture.
 
 ## 1.12.3
 

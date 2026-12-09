@@ -553,6 +553,7 @@ dotnet run --project tools\JustyBase.NetezzaDriver.Conformance -- \
 - [Metadata API](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/metadata_api.md)
 - [Timeouts and cancellation](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/timeout_and_cancel.md)
 - [Runnable examples](https://github.com/justybase/JustyBase.NetezzaDriver/tree/master/src/examples/JustyBase.NetezzaDriver.Examples)
+- [Dapper integration example](https://github.com/justybase/JustyBase.NetezzaDriver/tree/master/src/examples/JustyBase.NetezzaDriver.Examples.Dapper)
 - [Contributing](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/CONTRIBUTING.md)
 - [Security policy](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/SECURITY.md)
 - [Changelog](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/CHANGELOG.md)
