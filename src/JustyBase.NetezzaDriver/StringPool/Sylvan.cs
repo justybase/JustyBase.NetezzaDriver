@@ -159,6 +159,7 @@ public sealed class Sylvan
     }
 
     //[SkipLocalsInit]
+    /// <summary>Decodes <paramref name="buffer"/> with <paramref name="encoding"/>, returning the pooled instance when the value was seen before and is below the pool cap.</summary>
     public string GetString(ReadOnlySpan<byte> buffer, Encoding encoding)
     {
         // Byte-level last-hit: a repeated value needs no transcode and no hash.

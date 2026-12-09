@@ -2,25 +2,30 @@ using System.Data.Common;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>Exception raised for errors reported by the Netezza server or by the driver protocol layer. Carries structured diagnostics (SQLSTATE, severity, detail, hint) when the server provides them.</summary>
 public sealed class NetezzaException : DbException
 {
     private static readonly IReadOnlyDictionary<char, string> EmptyDiagnostics =
         new System.Collections.ObjectModel.ReadOnlyDictionary<char, string>(new Dictionary<char, string>());
 
+    /// <summary>This.</summary>
     public NetezzaException() : this(string.Empty) { }
 
+    /// <summary>Base.</summary>
     public NetezzaException(string msg) : base(msg)
     {
         RawResponse = msg;
         Diagnostics = EmptyDiagnostics;
     }
 
+    /// <summary>Base.</summary>
     public NetezzaException(string msg, Exception exception) : base(msg, exception)
     {
         RawResponse = msg;
         Diagnostics = EmptyDiagnostics;
     }
 
+    /// <summary>This.</summary>
     public NetezzaException(Exception exception) : this(string.Empty, exception) { }
 
     internal NetezzaException(BackendDiagnosticResponse response) : base(response.Message)
@@ -51,14 +56,19 @@ public sealed class NetezzaException : DbException
     /// <summary>All diagnostic fields supplied by the backend, keyed by protocol field code.</summary>
     public IReadOnlyDictionary<char, string> Diagnostics { get; }
 }
+/// <summary>Exception raised when the driver detects a misuse of its public interface.</summary>
 public sealed class InterfaceException : DbException
 {
+    /// <summary>Base.</summary>
     public InterfaceException() : base() { }
+    /// <summary>Base.</summary>
     public InterfaceException(string msg) : base(msg) { }
+    /// <summary>Base.</summary>
     public InterfaceException(string msg, Exception exception) : base(msg, exception) { }
 }
 
 
+/// <summary>Exception reserved for invalid attribute/unit usage in typed value handling.</summary>
 public sealed class AttributeException : DbException { }
 //public class NotSupportedException : DbException { }
 //public class ConnectionClosedException : DbException { }

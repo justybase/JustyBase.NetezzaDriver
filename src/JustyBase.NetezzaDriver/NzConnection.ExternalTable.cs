@@ -307,7 +307,7 @@ public sealed partial class NzConnection
         return true;
     }
 
-    private async ValueTask<bool> IntepretReturnedByteAsync(NzCommand nzCommand, CancellationToken cancellationToken = default, bool discardRows = false)
+    private async ValueTask<bool> IntepretReturnedByteAsync(NzCommand nzCommand, bool discardRows = false, CancellationToken cancellationToken = default)
     {
         _shouldReadByte = true;
         if (_logger?.IsEnabled(LogLevel.Debug) == true)
@@ -743,7 +743,7 @@ public sealed partial class NzConnection
         }
         if (fh is null)
         {
-            throw new NullReferenceException(nameof(fh));
+            throw new InvalidOperationException("External table transfer file was not opened.");
         }
 
         using (StreamWriter writer = new StreamWriter(fh, Encoding.UTF8))
@@ -812,7 +812,7 @@ public sealed partial class NzConnection
         }
         if (fh is null)
         {
-            throw new NullReferenceException(nameof(fh));
+            throw new InvalidOperationException("External table transfer file was not opened.");
         }
 
         await using (fh.ConfigureAwait(false))

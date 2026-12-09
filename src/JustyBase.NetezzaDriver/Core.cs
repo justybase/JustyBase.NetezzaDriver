@@ -3,22 +3,37 @@ using System.Runtime.CompilerServices;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>Identifies the client application type reported to the appliance in the handshake.</summary>
 public enum ClientTypeId : short
 {
+    /// <summary>Invalid client type; never sent to the server.</summary>
     Invalid = -1,
+    /// <summary>No specific client type.</summary>
     None = 0,
+    /// <summary>Generic SQL client.</summary>
     Sql = 1,
+    /// <summary>ODBC client.</summary>
     SqlOdbc = 2,
+    /// <summary>JDBC client.</summary>
     SqlJdbc = 3,
+    /// <summary>Data-loading client.</summary>
     Load = 4,
+    /// <summary>Generic client tool.</summary>
     Client = 5,
+    /// <summary>Backup and recovery client.</summary>
     Bnr = 6,
+    /// <summary>Reclaim utility client.</summary>
     Reclaim = 7,
     //Unknown = 8,
+    /// <summary>OLE DB client.</summary>
     SqlOledb = 9,
+    /// <summary>Internal driver client.</summary>
     Internal = 10,
+    /// <summary>.NET client (the type this driver reports).</summary>
     SqlDotnet = 11,
+    /// <summary>Go client.</summary>
     SqlGolang = 12,
+    /// <summary>Python (nzpy) client.</summary>
     SqlPython = 13
     //Unknown2 = 14
 }
@@ -49,11 +64,16 @@ enum BackendMessageCode : byte
     NotificationResponse = (byte)'A'
 }
 
+/// <summary>Legacy session security level requested during the handshake. Superseded by <see cref="SslMode"/>; the two cannot be combined in one connection string.</summary>
 public enum SecurityLevelCode : int
 {
+    /// <summary>Prefer an unsecured session; upgrade to TLS only if the server requires it.</summary>
     PreferredUnsecured = 0,
+    /// <summary>Only unsecured (plaintext) sessions are acceptable.</summary>
     OnlyUnsecuredSession = 1,
+    /// <summary>Prefer a TLS-secured session.</summary>
     PreferredSecuredSession = 2,
+    /// <summary>Only TLS-secured sessions are acceptable.</summary>
     OnlySecuredSession = 3
 }
 

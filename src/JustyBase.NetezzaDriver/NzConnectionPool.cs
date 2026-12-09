@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>Thread-safe pool of physical <see cref="NzConnection"/> sessions with validation, lifetime and idle eviction.</summary>
 public sealed class NzConnectionPool : IAsyncDisposable
 {
     private readonly record struct IdleConnection(NzConnection Connection, DateTime ReturnedAtUtc);
@@ -45,6 +46,7 @@ public sealed class NzConnectionPool : IAsyncDisposable
     private TaskCompletionSource? _returnsDrained;
     private readonly Task _maintenanceTask;
 
+    /// <summary>Nz connection pool.</summary>
     public NzConnectionPool(string host, string database, string user, string password,
         int port = 5480, int minPoolSize = 0, int maxPoolSize = 10,
         int connectionIdleTimeoutSeconds = 30, int connectionLifetimeSeconds = 0)
@@ -60,8 +62,7 @@ public sealed class NzConnectionPool : IAsyncDisposable
         int connectionLifetimeSeconds, int connectionValidationIntervalSeconds,
         NzConnectionStringBuilder? template)
     {
-        if (connectionValidationIntervalSeconds < 0)
-            throw new ArgumentOutOfRangeException(nameof(connectionValidationIntervalSeconds));
+        ArgumentOutOfRangeException.ThrowIfNegative(connectionValidationIntervalSeconds, nameof(connectionValidationIntervalSeconds));
 
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _database = database ?? throw new ArgumentNullException(nameof(database));
@@ -78,6 +79,7 @@ public sealed class NzConnectionPool : IAsyncDisposable
         _maintenanceTask = Task.Run(() => RunMaintenanceLoopAsync(_disposeCts.Token));
     }
 
+    /// <summary>Nz connection pool.</summary>
     public NzConnectionPool(NzConnectionStringBuilder builder)
         : this(builder.Host, builder.Database, builder.UserName, builder.Password,
               builder.Port, builder.MinPoolSize, builder.MaxPoolSize,
@@ -120,8 +122,11 @@ public sealed class NzConnectionPool : IAsyncDisposable
         return template;
     }
 
+    /// <summary>Gets the number of connections currently rented out.</summary>
     public int ActiveCount => _active.Count;
+    /// <summary>Gets the number of idle connections available for rent.</summary>
     public int IdleCount => _idle.Count;
+    /// <summary>Gets the maximum number of physical connections the pool may hold.</summary>
     public int MaxPoolSize => _maxPoolSize;
     internal bool IsDisposed => _disposed;
     internal long ConnectionValidationCount => Interlocked.Read(ref _connectionValidationCount);
@@ -162,6 +167,7 @@ public sealed class NzConnectionPool : IAsyncDisposable
             || IsConnectionExpired(connection)
             || ShouldValidateIdleConnection(returnedAtUtc, nowUtc);
 
+    /// <summary>Rents a validated connection from the pool, creating one if capacity allows, and waits for a free slot otherwise.</summary>
     public async Task<PooledNzConnection> RentAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -188,8 +194,7 @@ public sealed class NzConnectionPool : IAsyncDisposable
         {
             await _semaphore.WaitAsync(rentToken).ConfigureAwait(false);
             permitAcquired = true;
-            if (_disposed)
-                throw new ObjectDisposedException(GetType().FullName);
+            ObjectDisposedException.ThrowIf(_disposed, GetType().FullName!);
 
             while (true)
             {
@@ -229,8 +234,7 @@ public sealed class NzConnectionPool : IAsyncDisposable
                     Interlocked.Decrement(ref _totalConnections);
                 }
 
-                if (_disposed)
-                    throw new ObjectDisposedException(GetType().FullName);
+                ObjectDisposedException.ThrowIf(_disposed, GetType().FullName!);
 
                 // The queue looked empty. Maintenance may be holding idle
                 // entries off-queue for inspection; creation itself is guarded

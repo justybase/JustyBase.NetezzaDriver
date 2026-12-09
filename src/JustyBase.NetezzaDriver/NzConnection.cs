@@ -22,7 +22,9 @@ public sealed partial class NzConnection : DbConnection
 
     private int _commandNumber = -1;
 
-    public bool InTransaction { get; set; } = false;//TODO
+    /// <summary>Gets or sets whether this connection currently has an open transaction. Maintained by BeginTransaction/Commit/Rollback; setting it manually does not issue SQL.</summary>
+    public bool InTransaction { get; set; }
+    /// <summary>Gets or sets whether statements run in autocommit mode when no explicit transaction is open. Consulted by the execution paths that manage transactions implicitly.</summary>
     public bool AutoCommit { get; set; } = true;
 
     /// <summary>
@@ -55,6 +57,7 @@ public sealed partial class NzConnection : DbConnection
 
     private BackendKeyDataMessage _backendKeyData = null!;
 
+    /// <summary>Gets the server backend process id for this session, or -1 when the server did not supply one (e.g. replay transports).</summary>
     public int Pid => _backendKeyData?.BackendProcessId ?? -1;
 
     private string _database = string.Empty;
@@ -65,41 +68,74 @@ public sealed partial class NzConnection : DbConnection
     private bool _bulkInsertEnabled = true;
     private bool _sendClientOsUser = true;
 
+    /// <summary>Gets the UTC time at which this connection object was established (last successful open).</summary>
     public DateTime CreatedAt { get; internal set; } = DateTime.UtcNow;
 
+    /// <summary>Type code for rec addr columns.</summary>
     public const int NzTypeRecAddr = 1;
+    /// <summary>Type code for double columns.</summary>
     public const int NzTypeDouble = 2;
+    /// <summary>Type code for int columns.</summary>
     public const int NzTypeInt = 3;
+    /// <summary>Type code for float columns.</summary>
     public const int NzTypeFloat = 4;
+    /// <summary>Type code for money columns.</summary>
     public const int NzTypeMoney = 5;
+    /// <summary>Type code for date columns.</summary>
     public const int NzTypeDate = 6;
+    /// <summary>Type code for numeric columns.</summary>
     public const int NzTypeNumeric = 7;
+    /// <summary>Type code for time columns.</summary>
     public const int NzTypeTime = 8;
+    /// <summary>Type code for timestamp columns.</summary>
     public const int NzTypeTimestamp = 9;
+    /// <summary>Type code for interval columns.</summary>
     public const int NzTypeInterval = 10;
+    /// <summary>Type code for time tz columns.</summary>
     public const int NzTypeTimeTz = 11;
+    /// <summary>Type code for bool columns.</summary>
     public const int NzTypeBool = 12;
+    /// <summary>Type code for int1 columns.</summary>
     public const int NzTypeInt1 = 13;
+    /// <summary>Type code for binary columns.</summary>
     public const int NzTypeBinary = 14;
+    /// <summary>Type code for char columns.</summary>
     public const int NzTypeChar = 15;
+    /// <summary>Type code for var char columns.</summary>
     public const int NzTypeVarChar = 16;
+    /// <summary>Deprecated type code (BLAST-era large 'text' object). Kept for compatibility.</summary>
     public const int NzDEPR_Text = 17; // OBSOLETE 3.0: BLAST Era Large 'text' Object
+    /// <summary>Type code for an untyped string literal (PG UNKNOWN oid 18).</summary>
     public const int NzTypeUnknown = 18; // corresponds to PG UNKNOWNOID data type - an untyped string literal
+    /// <summary>Type code for int2 columns.</summary>
     public const int NzTypeInt2 = 19;
+    /// <summary>Type code for int8 columns.</summary>
     public const int NzTypeInt8 = 20;
+    /// <summary>Type code for var fixed char columns.</summary>
     public const int NzTypeVarFixedChar = 21;
+    /// <summary>Type code for geometry columns.</summary>
     public const int NzTypeGeometry = 22;
+    /// <summary>Type code for var binary columns.</summary>
     public const int NzTypeVarBinary = 23;
+    /// <summary>Deprecated type code (BLAST-era large 'binary' object). Kept for compatibility.</summary>
     public const int NzDEPR_Blob = 24; // OBSOLETE 3.0: BLAST Era Large 'binary' Object
+    /// <summary>Type code for n char columns.</summary>
     public const int NzTypeNChar = 25;
+    /// <summary>Type code for n var char columns.</summary>
     public const int NzTypeNVarChar = 26;
+    /// <summary>Deprecated type code (BLAST-era 'nchar text' object). Kept for compatibility.</summary>
     public const int NzDEPR_NText = 27; // OBSOLETE 3.0: BLAST Era Large 'nchar text' Object
                                         // skip 28
                                         // skip 29
+    /// <summary>Type code for json columns.</summary>
     public const int NzTypeJson = 30;
+    /// <summary>Type code for jsonb columns.</summary>
     public const int NzTypeJsonb = 31;
+    /// <summary>Type code for jsonpath columns.</summary>
     public const int NzTypeJsonpath = 32;
+    /// <summary>Sentinel type code marking the end of the type table.</summary>
     public const int NzTypeLastEntry = 33;
+    /// <summary>Type code with the historical IntvsAbsTime vs absolute-time ambiguity (see nzpy issue 61).</summary>
     public const int NzTypeIntvsAbsTimeFIX = 39;//https://github.com/IBM/nzpy/issues/61
 
     /// <summary>
@@ -117,6 +153,7 @@ public sealed partial class NzConnection : DbConnection
         _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
     }
 
+    /// <summary>Nz connection.</summary>
     public NzConnection(string user, string password, string host, string database,
         int port = 5480, SecurityLevelCode securityLevel = SecurityLevelCode.PreferredUnsecured, string? sslCerFilePath = null, ILoggerFactory? loggerFactory = null)
     {
@@ -132,6 +169,7 @@ public sealed partial class NzConnection : DbConnection
         _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
     }
 
+    /// <summary>Nz connection.</summary>
     public NzConnection(string connectionString, SecurityLevelCode securityLevel = SecurityLevelCode.PreferredUnsecured, string? sslCerFilePath = null, ILoggerFactory? loggerFactory = null)
     {
         var parameters = ParseConnectionString(connectionString);
@@ -143,6 +181,7 @@ public sealed partial class NzConnection : DbConnection
         _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
     }
 
+    /// <summary>Nz connection.</summary>
     public NzConnection(string connectionString, string database, int commandTimeoutSec, SecurityLevelCode securityLevel = SecurityLevelCode.PreferredUnsecured, string? sslCerFilePath = null, ILoggerFactory? loggerFactory = null)
     {
         var parameters = ParseConnectionString(connectionString);
@@ -391,8 +430,10 @@ public sealed partial class NzConnection : DbConnection
     }
 
 
+    /// <summary>Initializes a new instance of the FromSeconds class.</summary>
     public TimeSpan ConnectionTimeoutDuration { get; set; } = TimeSpan.FromSeconds(15);
 
+    /// <inheritdoc/>
     public override int ConnectionTimeout => (int)ConnectionTimeoutDuration.TotalSeconds;
 
 
@@ -528,7 +569,11 @@ public sealed partial class NzConnection : DbConnection
 #else
     private static readonly object _cancelLock = new ();
 #endif
-    //TODO SSL CASE..
+    // Known limitation: the cancel request below is sent over a fresh plaintext
+    // socket even for TLS sessions - a dedicated cancel connection cannot reuse
+    // the negotiated TLS stream, and the server identifies the session/target
+    // query by pid + secret key alone.
+    /// <summary>Requests cancellation of the query currently running on this connection, if any.</summary>
     public void CancelQuery()
     {
         lock (_cancelLock)
@@ -559,16 +604,6 @@ public sealed partial class NzConnection : DbConnection
             //Status = Core.CONN_CANCELLED;
         }
     }
-
-    //public void Terminate()
-    //{
-    //    const int len = sizeof(byte) +  // Message code
-    //            sizeof(int);    // Length
-    //    PGUtil.WriteInt32_I(_stream, len);
-    //    _stream.Write([FrontendMessageCode.Terminate]);
-    //    PGUtil.WriteInt32_I(_stream, len - 1);
-    //    _stream.Flush();
-    //}
 
     /// <summary>
     /// Sends initial connection queries to setup database session
@@ -616,7 +651,7 @@ public sealed partial class NzConnection : DbConnection
             var row = new object[5];
             rdr.GetValues(row);
             _serverVersion = (row[0] as string) ?? "no version info";
-            _logger?.LogDebug("Version info: {row0}, {row1}, {row2}, {row3}, {row4}",
+            _logger?.LogDebug("Version info: {Row0}, {Row1}, {Row2}, {Row3}, {Row4}",
                 row[0], row[1], row[2], row[3], row[4]);
         }
 
@@ -631,7 +666,7 @@ public sealed partial class NzConnection : DbConnection
         {
             var row = new object[2];
             rdr2.GetValues(row);
-            _logger?.LogDebug("Space: {row0}, CCSID: {row1}", row[0], row[1]);
+            _logger?.LogDebug("Space: {Row0}, CCSID: {Row1}", row[0], row[1]);
         }
 
         _nzCommand.CommandText = @"select feature from _v_odbc_feature where spec_level = '3.5'";
@@ -640,7 +675,7 @@ public sealed partial class NzConnection : DbConnection
         {
             var row = new object[1];
             rdr3.GetValues(row);
-            _logger?.LogDebug("Feature: {row0}", row[0]);
+            _logger?.LogDebug("Feature: {Row0}", row[0]);
         }
         _nzCommand.CommandText = "select identifier_case, current_catalog, current_user";
 
@@ -649,7 +684,7 @@ public sealed partial class NzConnection : DbConnection
         {
             var row = new object[3];
             rdr4.GetValues(row);
-            _logger?.LogDebug("Case: {row0}, Catalog: {row1}, User: {row2}", row[0], row[1], row[2]);
+            _logger?.LogDebug("Case: {Row0}, Catalog: {Row1}, User: {Row2}", row[0], row[1], row[2]);
         }
 
         return true;
@@ -696,7 +731,7 @@ public sealed partial class NzConnection : DbConnection
             var row = new object[5];
             rdr.GetValues(row);
             _serverVersion = (row[0] as string) ?? "no version info";
-            _logger?.LogDebug("Version info: {row0}, {row1}, {row2}, {row3}, {row4}",
+            _logger?.LogDebug("Version info: {Row0}, {Row1}, {Row2}, {Row3}, {Row4}",
                 row[0], row[1], row[2], row[3], row[4]);
         }
 
@@ -709,7 +744,7 @@ public sealed partial class NzConnection : DbConnection
         {
             var row = new object[2];
             rdr2.GetValues(row);
-            _logger?.LogDebug("Space: {row0}, CCSID: {row1}", row[0], row[1]);
+            _logger?.LogDebug("Space: {Row0}, CCSID: {Row1}", row[0], row[1]);
         }
 
         _nzCommand.CommandText = @"select feature from _v_odbc_feature where spec_level = '3.5'";
@@ -718,7 +753,7 @@ public sealed partial class NzConnection : DbConnection
         {
             var row = new object[1];
             rdr3.GetValues(row);
-            _logger?.LogDebug("Feature: {row0}", row[0]);
+            _logger?.LogDebug("Feature: {Row0}", row[0]);
         }
 
         _nzCommand.CommandText = "select identifier_case, current_catalog, current_user";
@@ -727,13 +762,11 @@ public sealed partial class NzConnection : DbConnection
         {
             var row = new object[3];
             rdr4.GetValues(row);
-            _logger?.LogDebug("Case: {row0}, Catalog: {row1}, User: {row2}", row[0], row[1], row[2]);
+            _logger?.LogDebug("Case: {Row0}, Catalog: {Row1}, User: {Row2}", row[0], row[1], row[2]);
         }
 
         return true;
     }
-
-    private readonly Dictionary<string, string>? _pgOptions = null;
 
     private SecurityLevelCode _securityLevel = SecurityLevelCode.PreferredUnsecured;
     private SslMode? _sslMode;
@@ -763,7 +796,7 @@ public sealed partial class NzConnection : DbConnection
         set => _sendClientOsUser = value;
     }
 
-    private bool _disposed = false;
+    private bool _disposed;
     // Separate from _disposed because Close() is reusable. Set before tearing
     // down protocol resources and cleared only after a new read buffer exists.
     private int _protocolReadUnavailable = 1;
@@ -775,6 +808,7 @@ public sealed partial class NzConnection : DbConnection
     /// Used by benchmarks to quantify early-dispose savings.
     /// </summary>
     internal long DiscardedRows;
+    /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
         if (_disposed)
@@ -782,8 +816,10 @@ public sealed partial class NzConnection : DbConnection
         if (disposing)
             Close();
         _disposed = true;
+        base.Dispose(disposing);
     }
 
+    /// <inheritdoc/>
     public override async ValueTask DisposeAsync()
     {
         if (_disposed)
@@ -791,8 +827,10 @@ public sealed partial class NzConnection : DbConnection
 
         await CloseAsync().ConfigureAwait(false);
         _disposed = true;
+        await base.DisposeAsync().ConfigureAwait(false);
     }
 
+    /// <summary>Commits the current transaction, if one is open.</summary>
     public void Commit()
     {
         if (this.InTransaction)
@@ -803,6 +841,7 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
+    /// <summary>Commit asynchronously.</summary>
     public async Task CommitAsync(CancellationToken cancellationToken = default)
     {
         if (this.InTransaction)
@@ -813,6 +852,7 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
+    /// <summary>Rolls back the current transaction, if one is open.</summary>
     public void Rollback()
     {
         if (this.InTransaction)
@@ -823,6 +863,7 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
+    /// <summary>Rollback asynchronously.</summary>
     public async Task RollbackAsync(CancellationToken cancellationToken = default)
     {
         if (this.InTransaction)
@@ -1178,6 +1219,7 @@ public sealed partial class NzConnection : DbConnection
         await Task.CompletedTask.ConfigureAwait(false);
     }
 
+    /// <inheritdoc/>
     protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
     {
         if (State != ConnectionState.Open)
@@ -1208,6 +1250,7 @@ public sealed partial class NzConnection : DbConnection
         return new NzTransaction(this, IsolationLevel.ReadCommitted);
     }
 
+    /// <inheritdoc/>
     public override void ChangeDatabase(string databaseName)
     {
         if (string.IsNullOrWhiteSpace(databaseName))
@@ -1268,6 +1311,7 @@ public sealed partial class NzConnection : DbConnection
         return c == '_' || c == '$' || char.IsAsciiLetterOrDigit(c);
     }
 
+    /// <inheritdoc/>
     public override void Close()
     {
         Interlocked.Exchange(ref _protocolReadUnavailable, 1);
@@ -1292,6 +1336,7 @@ public sealed partial class NzConnection : DbConnection
         _cachedTimeoutCts = null;
     }
 
+    /// <inheritdoc/>
     public override async Task CloseAsync()
     {
         Interlocked.Exchange(ref _protocolReadUnavailable, 1);
@@ -1321,17 +1366,20 @@ public sealed partial class NzConnection : DbConnection
     }
 
     private NzCommand _nzCommand = null!;
+    /// <summary>Attaches the command used internally for session setup queries.</summary>
     public void SetNzCommand(NzCommand nzCommand)
     {
         _nzCommand = nzCommand;
     }
 
+    /// <inheritdoc/>
     protected override DbCommand CreateDbCommand()
     {
         _nzCommand = new NzCommand(this);
         return _nzCommand;
     }
 
+    /// <summary>Creates a command for <paramref name="sql"/> on this connection.</summary>
     public DbCommand CreateDbCommand(string sql)
     {
         _nzCommand = new NzCommand(this);
@@ -1339,6 +1387,7 @@ public sealed partial class NzConnection : DbConnection
         return _nzCommand;
     }
 
+    /// <summary>Creates an <see cref="NzCommand"/> for <paramref name="sql"/> on this connection.</summary>
     public NzCommand CreateCommand(string sql)
     {
         return (NzCommand)CreateDbCommand(sql);
@@ -1387,10 +1436,12 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
+    /// <inheritdoc/>
     public override void Open()
     {
         Open(ClientTypeId.SqlDotnet);
     }
+    /// <summary>Opens the connection, optionally with an explicit client type id and socket options.</summary>
     public void Open(ClientTypeId clientVersionId = ClientTypeId.SqlDotnet, bool useBufferedStream = false, bool setSocketBufferSizes = false)
     {
         if (_state != ConnectionState.Closed)
@@ -1430,7 +1481,7 @@ public sealed partial class NzConnection : DbConnection
             NPSCLIENT_TYPE_PYTHON = clientVersionId,
             SendClientOsUser = _sendClientOsUser
         };
-        Stream? response = handShake.Startup(_database, _securityLevel, _user, _password, _pgOptions);
+        Stream? response = handShake.Startup(_database, _securityLevel, _user, _password, null);
         _backendKeyData = handShake.BackendKeyData;
 
         if (response is not null)
@@ -1460,11 +1511,16 @@ public sealed partial class NzConnection : DbConnection
         CreatedAt = DateTime.UtcNow;
     }
 
+    /// <inheritdoc/>
     public override Task OpenAsync(CancellationToken cancellationToken)
     {
         return OpenAsync(ClientTypeId.SqlDotnet, cancellationToken);
     }
 
+    // CA1068: this overload is shipped public API since 1.x; moving the
+    // CancellationToken last would be binary-breaking for existing callers.
+    /// <summary>Open asynchronously.</summary>
+    [SuppressMessage("Design", "CA1068:OpenAsync", Justification = "Shipped public API; reordering parameters would be binary-breaking.")]
     public async Task OpenAsync(ClientTypeId clientVersionId = ClientTypeId.SqlDotnet, CancellationToken cancellationToken = default, bool useBufferedStream = false, bool setSocketBufferSizes = false)
     {
         if (_state != ConnectionState.Closed)
@@ -1474,7 +1530,7 @@ public sealed partial class NzConnection : DbConnection
 
         try
         {
-            await OpenCoreAsync(clientVersionId, cancellationToken, useBufferedStream, setSocketBufferSizes)
+            await OpenCoreAsync(clientVersionId, useBufferedStream, setSocketBufferSizes, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
@@ -1484,7 +1540,7 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
-    private async Task OpenCoreAsync(ClientTypeId clientVersionId, CancellationToken cancellationToken, bool useBufferedStream, bool setSocketBufferSizes)
+    private async Task OpenCoreAsync(ClientTypeId clientVersionId, bool useBufferedStream, bool setSocketBufferSizes, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Volatile.Write(ref _protocolReadUnavailable, 1);
@@ -1506,7 +1562,7 @@ public sealed partial class NzConnection : DbConnection
             NPSCLIENT_TYPE_PYTHON = clientVersionId,
             SendClientOsUser = _sendClientOsUser
         };
-        Stream? response = await handShake.StartupAsync(_database, _securityLevel, _user, _password, _pgOptions, cancellationToken).ConfigureAwait(false);
+        Stream? response = await handShake.StartupAsync(_database, _securityLevel, _user, _password, null, cancellationToken).ConfigureAwait(false);
         _backendKeyData = handShake.BackendKeyData;
 
         if (response is not null)

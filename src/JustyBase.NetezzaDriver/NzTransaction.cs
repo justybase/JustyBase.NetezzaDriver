@@ -3,6 +3,7 @@ using System.Data.Common;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>ADO.NET transaction over a single <see cref="NzConnection"/> session. Only <see cref="System.Data.IsolationLevel.ReadCommitted"/> (and Unspecified, mapped to it) is supported.</summary>
 public sealed class NzTransaction : DbTransaction
 {
     private readonly NzConnection _connection;
@@ -16,10 +17,13 @@ public sealed class NzTransaction : DbTransaction
         _isolationLevel = isolationLevel;
     }
 
+    /// <inheritdoc/>
     public override IsolationLevel IsolationLevel => _isolationLevel;
 
+    /// <inheritdoc/>
     protected override DbConnection DbConnection => _connection;
 
+    /// <inheritdoc/>
     public override void Commit()
     {
         ThrowIfDisposedOrCompleted();
@@ -28,6 +32,7 @@ public sealed class NzTransaction : DbTransaction
         _completed = true;
     }
 
+    /// <inheritdoc/>
     public override void Rollback()
     {
         ThrowIfDisposedOrCompleted();
@@ -36,6 +41,7 @@ public sealed class NzTransaction : DbTransaction
         _completed = true;
     }
 
+    /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
         if (_disposed || !disposing)
@@ -56,10 +62,7 @@ public sealed class NzTransaction : DbTransaction
 
     private void ThrowIfDisposedOrCompleted()
     {
-        if (_disposed)
-        {
-            throw new ObjectDisposedException(nameof(NzTransaction));
-        }
+        ObjectDisposedException.ThrowIf(_disposed, nameof(NzTransaction));
 
         if (_completed)
         {

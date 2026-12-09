@@ -1,5 +1,6 @@
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>A connection rented from an <see cref="NzConnectionPool"/>. Disposing it returns the physical session to the pool instead of closing it.</summary>
 public sealed class PooledNzConnection : IAsyncDisposable
 {
     private NzConnectionPool? _pool;
@@ -11,8 +12,10 @@ public sealed class PooledNzConnection : IAsyncDisposable
         _pool = pool ?? throw new ArgumentNullException(nameof(pool));
     }
 
+    /// <summary>Gets the physical connection owned by this lease. Do not dispose it directly; dispose the lease instead.</summary>
     public NzConnection Connection { get; }
 
+    /// <summary>Dispose asynchronously.</summary>
     public async ValueTask DisposeAsync()
     {
         if (_returned)

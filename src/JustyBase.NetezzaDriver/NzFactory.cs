@@ -9,20 +9,26 @@ namespace JustyBase.NetezzaDriver;
 /// </summary>
 public sealed class NzFactory : DbProviderFactory
 {
+    /// <summary>New.</summary>
     public static readonly NzFactory Instance = new();
 
     private NzFactory()
     {
     }
 
+    /// <inheritdoc/>
     public override DbConnection? CreateConnection() => new NzConnection();
 
+    /// <inheritdoc/>
     public override DbCommand? CreateCommand() => new NzCommand();
 
+    /// <inheritdoc/>
     public override DbParameter? CreateParameter() => new NzParameter();
 
+    /// <inheritdoc/>
     public override DbConnectionStringBuilder? CreateConnectionStringBuilder()
         => new NzConnectionStringBuilder();
 
+    /// <inheritdoc/>
     public override bool CanCreateDataSourceEnumerator => false;
 }

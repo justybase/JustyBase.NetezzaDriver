@@ -190,10 +190,7 @@ internal static class PGUtil
 
     internal static async ValueTask Skip4BytesAsync(Stream stream, byte[] scratchBuffer, int num = 4, CancellationToken cancellationToken = default)
     {
-        if (num < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(num));
-        }
+        ArgumentOutOfRangeException.ThrowIfNegative(num, nameof(num));
         if (scratchBuffer.Length < num)
         {
             throw new ArgumentException("Scratch buffer is too small for requested skip size.", nameof(scratchBuffer));

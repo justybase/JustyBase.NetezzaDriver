@@ -8,6 +8,27 @@ indent_style = space
 indent_size = 4
 trim_trailing_whitespace = true
 
+# Analyzer tuning for the shipped driver (AnalysisLevel=latest-recommended,
+# TreatWarningsAsErrors). Disabled/suggested for structural reasons:
+#  * CA1010/CA1707/CA1711/CA1720 - the public surface mirrors ADO.NET base
+#    classes (DbDataReader is non-generic IEnumerable, DbParameterCollection
+#    is IList) and shipped 1.x names (NzDEPR_* constants,
+#    NzNoticeEventHandler, TypeCodeEx mirroring System.TypeCode). Fixing any
+#    of these would be a breaking API change.
+#  * CA1848/CA1873 - LoggerMessage delegates are the right end state for the
+#    handshake/connection-path logging, but those calls run once per
+#    connection, not per row; the migration is a separate refactor and must
+#    not ride along with the analyzer gate. Kept visible as suggestions.
+dotnet_diagnostic.CA1010.severity = none
+dotnet_diagnostic.CA1707.severity = none
+dotnet_diagnostic.CA1711.severity = none
+dotnet_diagnostic.CA1720.severity = none
+dotnet_diagnostic.CA1848.severity = suggestion
+dotnet_diagnostic.CA1873.severity = suggestion
+# CA1865 - on net8.0 string.StartsWith(char, StringComparison) does not exist;
+# the ordinal string form is deliberate there.
+dotnet_diagnostic.CA1865.severity = suggestion
+
 [*.{cs,csx}]
 indent_size = 4
 csharp_new_line_before_open_brace = all

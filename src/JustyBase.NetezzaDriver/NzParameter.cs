@@ -5,6 +5,7 @@ using System.Globalization;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>A named or positional query parameter. Values are rendered as escaped SQL literals before execution.</summary>
 public sealed class NzParameter : DbParameter
 {
     private string? _parameterName;
@@ -20,8 +21,10 @@ public sealed class NzParameter : DbParameter
     private string? _sourceColumn;
     private DataRowVersion _sourceVersion = DataRowVersion.Current;
 
+    /// <summary>Nz parameter.</summary>
     public NzParameter() { }
 
+    /// <summary>Nz parameter.</summary>
     public NzParameter(string? name, object? value)
     {
         _parameterName = name;
@@ -32,12 +35,14 @@ public sealed class NzParameter : DbParameter
         }
     }
 
+    /// <summary>Nz parameter.</summary>
     public NzParameter(string? name, DbType dbType)
     {
         _parameterName = name;
         _dbType = dbType;
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public bool IsPositional
     {
         get => _isPositional;
@@ -65,6 +70,7 @@ public sealed class NzParameter : DbParameter
         return name.AsSpan();
     }
 
+    /// <inheritdoc/>
     [AllowNull]
     public override string ParameterName
     {
@@ -72,6 +78,7 @@ public sealed class NzParameter : DbParameter
         set => _parameterName = value;
     }
 
+    /// <inheritdoc/>
     public override object? Value
     {
         get => _value;
@@ -83,12 +90,14 @@ public sealed class NzParameter : DbParameter
         }
     }
 
+    /// <inheritdoc/>
     public override DbType DbType
     {
         get => _dbType;
         set => _dbType = value;
     }
 
+    /// <inheritdoc/>
     public override ParameterDirection Direction
     {
         get => _direction;
@@ -100,30 +109,35 @@ public sealed class NzParameter : DbParameter
         }
     }
 
+    /// <inheritdoc/>
     public override int Size
     {
         get => _size;
         set => _size = value;
     }
 
+    /// <inheritdoc/>
     public override bool IsNullable
     {
         get => _nullable;
         set => _nullable = value;
     }
 
+    /// <inheritdoc/>
     public override byte Precision
     {
         get => _precision;
         set => _precision = value;
     }
 
+    /// <inheritdoc/>
     public override byte Scale
     {
         get => _scale;
         set => _scale = value;
     }
 
+    /// <inheritdoc/>
     [AllowNull]
     public override string SourceColumn
     {
@@ -131,18 +145,21 @@ public sealed class NzParameter : DbParameter
         set => _sourceColumn = value;
     }
 
+    /// <inheritdoc/>
     public override bool SourceColumnNullMapping
     {
         get => _sourceColumnNullMapping;
         set => _sourceColumnNullMapping = value;
     }
 
+    /// <inheritdoc/>
     public override DataRowVersion SourceVersion
     {
         get => _sourceVersion;
         set => _sourceVersion = value;
     }
 
+    /// <inheritdoc/>
     public override void ResetDbType()
     {
         _dbType = DbType.Object;

@@ -22,8 +22,7 @@ internal sealed class NzReadBuffer : IDisposable
     public NzReadBuffer(Stream stream, int size = 65536)
     {
         _stream = stream ?? throw new ArgumentNullException(nameof(stream));
-        if (size <= 0)
-            throw new ArgumentOutOfRangeException(nameof(size));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(size, nameof(size));
         _buffer = ArrayPool<byte>.Shared.Rent(size);
         _readPos = 0;
         _filled = 0;
@@ -41,8 +40,7 @@ internal sealed class NzReadBuffer : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Ensure(int count)
     {
-        if (count < 0)
-            throw new ArgumentOutOfRangeException(nameof(count));
+        ArgumentOutOfRangeException.ThrowIfNegative(count, nameof(count));
         if (count == 0)
             return;
         if (count > _buffer.Length)
@@ -75,8 +73,7 @@ internal sealed class NzReadBuffer : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ValueTask EnsureAsync(int count, CancellationToken cancellationToken = default)
     {
-        if (count < 0)
-            throw new ArgumentOutOfRangeException(nameof(count));
+        ArgumentOutOfRangeException.ThrowIfNegative(count, nameof(count));
         if (count == 0)
             return ValueTask.CompletedTask;
         if (count > _buffer.Length)
@@ -241,8 +238,7 @@ internal sealed class NzReadBuffer : IDisposable
     /// </summary>
     public void Discard(int count)
     {
-        if (count < 0)
-            throw new ArgumentOutOfRangeException(nameof(count));
+        ArgumentOutOfRangeException.ThrowIfNegative(count, nameof(count));
         while (count > 0)
         {
             int chunk = Math.Min(count, _buffer.Length);
@@ -255,8 +251,7 @@ internal sealed class NzReadBuffer : IDisposable
 
     public async ValueTask DiscardAsync(int count, CancellationToken cancellationToken = default)
     {
-        if (count < 0)
-            throw new ArgumentOutOfRangeException(nameof(count));
+        ArgumentOutOfRangeException.ThrowIfNegative(count, nameof(count));
         while (count > 0)
         {
             int chunk = Math.Min(count, _buffer.Length);
@@ -393,7 +388,7 @@ internal sealed class NzReadBuffer : IDisposable
         }
     }
 
-    public void ReturnOversize(byte[] rented) => ArrayPool<byte>.Shared.Return(rented);
+    public static void ReturnOversize(byte[] rented) => ArrayPool<byte>.Shared.Return(rented);
 
     public void Dispose()
     {

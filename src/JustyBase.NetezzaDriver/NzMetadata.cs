@@ -4,6 +4,7 @@ using System.Globalization;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>Catalog introspection over the Netezza system catalog: schemas, tables, columns, views, procedures, keys, sizes, sessions and reconstructed DDL. Access via <see cref="NzConnection.Meta"/>.</summary>
 public sealed partial class NzMetadata
 {
     private readonly NzConnection _connection;
@@ -13,6 +14,7 @@ public sealed partial class NzMetadata
         _connection = connection ?? throw new ArgumentNullException(nameof(connection));
     }
 
+    /// <summary>Get schemas asynchronously.</summary>
     public async Task<IReadOnlyList<string>> GetSchemasAsync()
     {
         var result = new List<string>();
@@ -23,6 +25,7 @@ public sealed partial class NzMetadata
         return result.AsReadOnly();
     }
 
+    /// <summary>Get databases asynchronously.</summary>
     public async Task<IReadOnlyList<NzDatabaseInfo>> GetDatabasesAsync()
     {
         const string sql = "SELECT database, owner, defschema FROM _v_database ORDER BY database";
@@ -33,6 +36,7 @@ public sealed partial class NzMetadata
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Get tables asynchronously.</summary>
     public async Task<IReadOnlyList<NzTableInfo>> GetTablesAsync(string? schema = null, string? pattern = null)
     {
         var sql = "SELECT schema, tablename, owner, objtype, objid, reltuples FROM _v_table WHERE tablename IS NOT NULL";
@@ -49,11 +53,12 @@ public sealed partial class NzMetadata
             reader.GetString(1),
             reader.IsDBNull(2) ? null : reader.GetString(2),
             reader.IsDBNull(3) ? null : reader.GetString(3),
-            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4)),
-            reader.IsDBNull(5) ? null : Convert.ToInt64(reader.GetValue(5))
+            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture),
+            reader.IsDBNull(5) ? null : Convert.ToInt64(reader.GetValue(5), CultureInfo.InvariantCulture)
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Get columns asynchronously.</summary>
     public async Task<IReadOnlyList<NzColumnInfo>> GetColumnsAsync(string table, string? schema = null)
     {
         var sql = $"SELECT attname, attnum, format_type, CASE WHEN attnotnull THEN 'N' ELSE 'Y' END, objid, description FROM _v_relation_column WHERE name = {SqlStringLiteral(table)}";
@@ -66,12 +71,13 @@ public sealed partial class NzMetadata
             (int)reader.GetInt16(1),
             reader.GetString(2),
             reader.GetString(3) == "Y",
-            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4)),
+            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture),
             reader.IsDBNull(5) ? null : reader.GetString(5),
             null /* colddefault — column may not exist on some Netezza versions */
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Get views asynchronously.</summary>
     public async Task<IReadOnlyList<NzViewInfo>> GetViewsAsync(string? schema = null)
     {
         var sql = "SELECT schema, viewname, owner, objid, definition FROM _v_view WHERE viewname IS NOT NULL";
@@ -83,11 +89,12 @@ public sealed partial class NzMetadata
             reader.GetString(0),
             reader.GetString(1),
             reader.IsDBNull(2) ? null : reader.GetString(2),
-            reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3)),
+            reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
             reader.IsDBNull(4) ? null : reader.GetString(4)
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Get procedures asynchronously.</summary>
     public async Task<IReadOnlyList<NzProcedureInfo>> GetProceduresAsync(string? schema = null)
     {
         var sql = "SELECT schema, procedure, owner, objid, proceduresignature, returns, builtin, proceduresource, executedasowner, arguments, description FROM _v_procedure WHERE procedure IS NOT NULL";
@@ -99,17 +106,18 @@ public sealed partial class NzMetadata
             reader.GetString(0),
             reader.GetString(1),
             reader.IsDBNull(2) ? null : reader.GetString(2),
-            reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3)),
+            reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
             reader.IsDBNull(4) ? null : reader.GetString(4),
             reader.IsDBNull(5) ? null : reader.GetString(5),
             reader.IsDBNull(6) ? null : reader.GetString(6) == "t",
             reader.IsDBNull(7) ? null : reader.GetString(7),
-            reader.IsDBNull(8) ? null : Convert.ToBoolean(reader.GetValue(8)),
+            reader.IsDBNull(8) ? null : Convert.ToBoolean(reader.GetValue(8), CultureInfo.InvariantCulture),
             reader.IsDBNull(9) ? null : reader.GetString(9),
             reader.IsDBNull(10) ? null : reader.GetString(10)
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Get distribution key asynchronously.</summary>
     public async Task<IReadOnlyList<string>> GetDistributionKeyAsync(string table, string? schema = null)
     {
         var sql = $"SELECT attname FROM _v_table_dist_map WHERE tablename = {SqlStringLiteral(table)}";
@@ -125,6 +133,7 @@ public sealed partial class NzMetadata
         return result.AsReadOnly();
     }
 
+    /// <summary>Get table sizes asynchronously.</summary>
     public async Task<IReadOnlyList<NzTableSizeInfo>> GetTableSizesAsync(string? schema = null)
     {
         var sql = "SELECT schema, tablename, used_bytes, allocated_bytes, (used_bytes / 1048576)::BIGINT AS size_mb, skew FROM _v_table_storage_stat WHERE tablename IS NOT NULL";
@@ -135,9 +144,9 @@ public sealed partial class NzMetadata
         return await ExecuteQueryAsync(sql, reader => new NzTableSizeInfo(
             reader.GetString(0),
             reader.GetString(1),
-            reader.IsDBNull(2) ? null : Convert.ToInt64(reader.GetValue(2)),
-            reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3)),
-            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4)),
+            reader.IsDBNull(2) ? null : Convert.ToInt64(reader.GetValue(2), CultureInfo.InvariantCulture),
+            reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
+            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture),
             ReadNullableDouble(reader, 5)
         )).ConfigureAwait(false);
     }
@@ -164,12 +173,13 @@ public sealed partial class NzMetadata
         };
     }
 
+    /// <summary>Get sessions asynchronously.</summary>
     public async Task<IReadOnlyList<NzSessionInfo>> GetSessionsAsync()
     {
         const string sql = "SELECT id, username, dbname, conntime, priority, status, type, client_os_username FROM _v_session ORDER BY conntime DESC";
 
         return await ExecuteQueryAsync(sql, reader => new NzSessionInfo(
-            Convert.ToInt64(reader.GetValue(0)),
+            Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture),
             reader.IsDBNull(1) ? null : reader.GetString(1),
             reader.IsDBNull(2) ? null : reader.GetString(2),
             reader.IsDBNull(3) ? null : reader.GetDateTime(3),
@@ -180,6 +190,7 @@ public sealed partial class NzMetadata
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Search objects asynchronously.</summary>
     public async Task<IReadOnlyList<NzObjectInfo>> SearchObjectsAsync(string pattern, string? schema = null)
     {
         var results = new List<NzObjectInfo>();
@@ -206,6 +217,7 @@ public sealed partial class NzMetadata
         return results.AsReadOnly();
     }
 
+    /// <summary>Get functions asynchronously.</summary>
     public async Task<IReadOnlyList<NzFunctionInfo>> GetFunctionsAsync(string? schema = null)
     {
         var sql = "SELECT schema, function, owner, objid, functionsignature, returns, env FROM _v_function WHERE function IS NOT NULL";
@@ -220,7 +232,7 @@ public sealed partial class NzMetadata
                 reader.GetString(0),
                 reader.GetString(1),
                 reader.IsDBNull(2) ? null : reader.GetString(2),
-                reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3)),
+                reader.IsDBNull(3) ? null : Convert.ToInt64(reader.GetValue(3), CultureInfo.InvariantCulture),
                 reader.IsDBNull(4) ? null : reader.GetString(4),
                 reader.IsDBNull(5) ? null : reader.GetString(5),
                 env,
@@ -229,6 +241,7 @@ public sealed partial class NzMetadata
         }).ConfigureAwait(false);
     }
 
+    /// <summary>Get synonyms asynchronously.</summary>
     public async Task<IReadOnlyList<NzSynonymInfo>> GetSynonymsAsync(string? schema = null)
     {
         var sql = "SELECT schema, synonym_name, refobjname, refdatabase, refschema, description FROM _v_synonym WHERE synonym_name IS NOT NULL";
@@ -246,6 +259,7 @@ public sealed partial class NzMetadata
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Get constraints asynchronously.</summary>
     public async Task<IReadOnlyList<NzConstraintInfo>> GetConstraintsAsync(string? schema = null)
     {
         var sql = "SELECT schema, relation, constraintname, contype, attname, pkdatabase, pkschema, pkrelation, pkattname, updt_type, del_type FROM _v_relation_keydata WHERE relation IS NOT NULL";
@@ -268,6 +282,7 @@ public sealed partial class NzMetadata
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Get all distribution keys asynchronously.</summary>
     public async Task<IReadOnlyList<NzDistKeyInfo>> GetAllDistributionKeysAsync(string? schema = null)
     {
         var sql = "SELECT schema, tablename, attname, distattnum FROM _v_table_dist_map WHERE tablename IS NOT NULL";
@@ -283,6 +298,7 @@ public sealed partial class NzMetadata
         )).ConfigureAwait(false);
     }
 
+    /// <summary>Get organize keys asynchronously.</summary>
     public async Task<IReadOnlyList<NzOrganizeKeyInfo>> GetOrganizeKeysAsync(string? schema = null)
     {
         var sql = "SELECT schema, tablename, attname, attnum FROM _v_table_organize_column WHERE tablename IS NOT NULL";
@@ -312,7 +328,7 @@ public sealed partial class NzMetadata
             reader.GetString(1),
             reader.GetString(2),
             reader.IsDBNull(3) ? null : reader.GetString(3),
-            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4)),
+            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture),
             reader.IsDBNull(5) ? null : reader.GetString(5),
             reader.IsDBNull(6) ? null : reader.GetDateTime(6)
         )).ConfigureAwait(false);
@@ -332,7 +348,7 @@ public sealed partial class NzMetadata
             reader.GetString(1),
             reader.GetString(2),
             reader.IsDBNull(3) ? null : reader.GetString(3),
-            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4)),
+            reader.IsDBNull(4) ? null : Convert.ToInt64(reader.GetValue(4), CultureInfo.InvariantCulture),
             reader.IsDBNull(5) ? null : reader.GetString(5),
             reader.IsDBNull(6) ? null : reader.GetDateTime(6)
         )).ConfigureAwait(false);

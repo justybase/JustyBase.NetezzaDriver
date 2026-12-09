@@ -73,7 +73,7 @@ internal sealed class Numeric
     /// </summary>
     /// <param name="numdataP">The numeric data to check.</param>
     /// <returns>True if the numeric data is negative; otherwise, false.</returns>
-    private static bool IsNumericDataNegative(Span<long> numdataP)
+    private static bool IsNumericDataNegative(ReadOnlySpan<long> numdataP)
     {
         return (numdataP[0] & SignMaskUint) != 0;
     }

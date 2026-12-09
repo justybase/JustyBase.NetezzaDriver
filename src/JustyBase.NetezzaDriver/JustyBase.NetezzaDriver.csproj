@@ -3,6 +3,8 @@
     <TargetFrameworks>net10.0;net11.0;net9.0;net8.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
 	<Nullable>enable</Nullable>
+	<AnalysisLevel>latest-recommended</AnalysisLevel>
+	<GenerateDocumentationFile>true</GenerateDocumentationFile>
 	<IsAotCompatible>true</IsAotCompatible>
 	<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 	<Title>ADO.NET driver for IBM Netezza</Title>
@@ -47,6 +49,13 @@
   <ItemGroup>
       <InternalsVisibleTo Include="JustyBase.NetezzaDriver.Tests" />
       <InternalsVisibleTo Include="JustyBase.NetezzaDriver.Benchmarks" />
+  </ItemGroup>
+
+  <!-- BannedApiAnalyzers: BannedSymbols.txt forbids blocking waits
+       (Task.Result/Wait, Thread.Sleep) in the shipped driver. -->
+  <ItemGroup>
+      <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="4.14.0" PrivateAssets="all" />
+      <AdditionalFiles Include="BannedSymbols.txt" />
   </ItemGroup>
 
 	<!-- For .NET 8 -->

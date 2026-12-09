@@ -4,15 +4,19 @@ using System.Data.Common;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>Ordered collection of <see cref="NzParameter"/> values belonging to an <see cref="NzCommand"/>.</summary>
 public sealed class NzParameterCollection : DbParameterCollection
 {
     private readonly List<NzParameter> _parameters = [];
     private readonly Dictionary<string, int> _nameIndex = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <inheritdoc/>
     public override int Count => _parameters.Count;
 
+    /// <inheritdoc/>
     public override object SyncRoot => this;
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public new NzParameter this[int index]
     {
         get => _parameters[index];
@@ -23,6 +27,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         }
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public new NzParameter this[string name]
     {
         get => this[IndexOf(name)];
@@ -35,6 +40,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         }
     }
 
+    /// <summary>Adds a parameter and returns its index. The DbParameterCollection.Add(object) overload validates the type.</summary>
     public int Add(NzParameter parameter)
     {
         var index = _parameters.Count;
@@ -47,6 +53,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         return index;
     }
 
+    /// <summary>Creates a parameter from a name and a value, adds it, and returns it.</summary>
     public NzParameter AddWithValue(string? parameterName, object? value)
     {
         var param = new NzParameter(parameterName, value);
@@ -54,6 +61,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         return param;
     }
 
+    /// <inheritdoc/>
     public override int Add(object value)
     {
         if (value is NzParameter p)
@@ -61,6 +69,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         throw new ArgumentException("Value must be of type NzParameter", nameof(value));
     }
 
+    /// <inheritdoc/>
     public override void AddRange(Array values)
     {
         foreach (var v in values)
@@ -70,27 +79,35 @@ public sealed class NzParameterCollection : DbParameterCollection
         }
     }
 
+    /// <inheritdoc/>
     public override void Clear()
     {
         _parameters.Clear();
         _nameIndex.Clear();
     }
 
+    /// <summary>Determines whether the collection contains a specific parameter.</summary>
     public bool Contains(NzParameter value) => _parameters.Contains(value);
 
+    /// <inheritdoc/>
     public override bool Contains(object value) => value is NzParameter p && Contains(p);
 
+    /// <inheritdoc/>
     public override bool Contains(string value) => IndexOf(value) >= 0;
 
+    /// <inheritdoc/>
     public override void CopyTo(Array array, int index)
     {
         ((ICollection)_parameters).CopyTo(array, index);
     }
 
+    /// <inheritdoc/>
     public override IEnumerator GetEnumerator() => _parameters.GetEnumerator();
 
+    /// <inheritdoc/>
     public override int IndexOf(object value) => value is NzParameter p ? _parameters.IndexOf(p) : -1;
 
+    /// <inheritdoc/>
     public override int IndexOf(string parameterName)
     {
         if (string.IsNullOrEmpty(parameterName))
@@ -112,6 +129,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         return -1;
     }
 
+    /// <inheritdoc/>
     public override void Insert(int index, object value)
     {
         if (value is NzParameter p)
@@ -122,6 +140,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         }
     }
 
+    /// <inheritdoc/>
     public override void Remove(object value)
     {
         if (value is NzParameter p)
@@ -132,6 +151,7 @@ public sealed class NzParameterCollection : DbParameterCollection
         }
     }
 
+    /// <inheritdoc/>
     public override void RemoveAt(int index)
     {
         var p = _parameters[index];
@@ -144,18 +164,23 @@ public sealed class NzParameterCollection : DbParameterCollection
         RebuildNameIndex();
     }
 
+    /// <inheritdoc/>
     public override void RemoveAt(string parameterName) => RemoveAt(IndexOf(parameterName));
 
+    /// <inheritdoc/>
     protected override DbParameter GetParameter(int index) => _parameters[index];
 
+    /// <inheritdoc/>
     protected override DbParameter GetParameter(string parameterName) => this[IndexOf(parameterName)];
 
+    /// <inheritdoc/>
     protected override void SetParameter(int index, DbParameter value)
     {
         if (value is NzParameter p)
             this[index] = p;
     }
 
+    /// <inheritdoc/>
     protected override void SetParameter(string parameterName, DbParameter value)
     {
         if (value is NzParameter p)

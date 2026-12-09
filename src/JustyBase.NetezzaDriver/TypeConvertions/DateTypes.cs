@@ -59,7 +59,6 @@ internal static class DateTypes
     /// Convert a timestamp from Netezza to a TimeSpan, where the timestamp is a 64-bit integer representing microseconds.
     /// used for standard (non system) tables.
     /// C# timestamp do not support months, so we need to convert it to a string.
-    /// todo years
     /// </summary>
     /// <param name="data"></param>
     /// <returns></returns>
@@ -178,9 +177,9 @@ internal static class DateTypes
     {
         ReadOnlySpan<byte> spB = new ReadOnlySpan<byte>(data, offset, length);
         return new DateTime(
-            int.Parse(spB[0..4]),  // year
-            int.Parse(spB[5..7]),  // month
-            int.Parse(spB[8..10])); // day
+            int.Parse(spB[0..4], CultureInfo.InvariantCulture),  // year
+            int.Parse(spB[5..7], CultureInfo.InvariantCulture),  // month
+            int.Parse(spB[8..10], CultureInfo.InvariantCulture)); // day
     }
 
     /// <summary>
@@ -206,8 +205,8 @@ internal static class DateTypes
 
     internal static TimeSpan TimeInTyped(byte[] data, int offset, int length)
     {
-        int hour = int.Parse(data.AsSpan().Slice(offset, 2));
-        int minute = int.Parse(data.AsSpan().Slice(offset + 3, 2));
+        int hour = int.Parse(data.AsSpan().Slice(offset, 2), CultureInfo.InvariantCulture);
+        int minute = int.Parse(data.AsSpan().Slice(offset + 3, 2), CultureInfo.InvariantCulture);
         decimal seconds = decimal.Parse(data.AsSpan().Slice(offset + 6, length - 6), _invariantCulture);
 
         // TimeSpan's (days, hours, minutes, seconds, milliseconds) constructor

@@ -51,6 +51,8 @@ jobs:
       - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: |
+            8.0.x
+            9.0.x
             10.0.x
             11.0.x
 
@@ -66,6 +68,39 @@ jobs:
       - name: Pack
         if: matrix.os == 'ubuntu-latest'
         run: dotnet pack ./src/JustyBase.NetezzaDriver/JustyBase.NetezzaDriver.csproj -c Release --no-build --output ./nupkg /p:GeneratePackageOnBuild=false
+
+      # Breaking-change gate: the packed assets must stay compatible with the
+      # last shipped package. Bump APICOMPAT_BASELINE_VERSION on each release.
+      - name: ApiCompat against shipped baseline
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          APICOMPAT_BASELINE_VERSION: "1.12.3"
+        run: |
+          dotnet tool install Microsoft.DotNet.ApiCompat.Tool --tool-path ./.tools/apicompat --version 11.0.100
+          curl -fsSL -o baseline.nupkg "https://api.nuget.org/v3-flatcontainer/justybase.netezzadriver/${APICOMPAT_BASELINE_VERSION}/justybase.netezzadriver.${APICOMPAT_BASELINE_VERSION}.nupkg"
+          ./.tools/apicompat/apicompat package ./nupkg/JustyBase.NetezzaDriver.*.nupkg --baseline-package baseline.nupkg --enable-rule-cannot-change-parameter-name
+
+  aot-smoke:
+    name: NativeAOT smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+
+      - name: Install NativeAOT prerequisites
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+
+      - name: Publish AOT smoke program
+        run: dotnet publish ./tools/JustyBase.NetezzaDriver.AotSmoke/JustyBase.NetezzaDriver.AotSmoke.csproj -c Release -o ./artifacts/aot-smoke
+
+      - name: Run AOT smoke program
+        run: ./artifacts/aot-smoke/JustyBase.NetezzaDriver.AotSmoke
 
   coverage:
     name: Coverage gate

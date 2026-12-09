@@ -8,15 +8,20 @@ using System.Runtime.InteropServices;
 
 namespace JustyBase.NetezzaDriver;
 
+// CA2201: DbDataReader's contract specifies IndexOutOfRangeException for a bad
+// ordinal / unknown column name (see DbDataReader.GetOrdinal), so throwing it
+// here is deliberate even though the runtime reserves the type for itself.
+/// <summary>Streaming ADO.NET reader over the Netezza wire protocol. Supports synchronous and asynchronous row advancement, typed getters and lazy column decoding.</summary>
+[SuppressMessage("Reliability", "CA2201", Justification = "ADO.NET contract requires IndexOutOfRangeException for invalid ordinals and unknown column names.")]
 public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
 {
     private readonly NzCommand _nzCommand;
     private readonly NzConnection _nzConnection;
 
     private bool _opened = true;
-    private bool _needsToBeNextResultCalled = false;
-    private bool _hasRows = false;
-    private bool _disposed = false;
+    private bool _needsToBeNextResultCalled;
+    private bool _hasRows;
+    private bool _disposed;
     private readonly bool _singleRow;
     private bool _singleRowFirstRowReturned;
 
@@ -40,6 +45,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         }
     }
 
+    /// <summary>This.</summary>
     public NzDataReader(NzCommand nzCommand) : this(nzCommand, initializeReader: true)
     {
     }
@@ -47,7 +53,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     private NzDataReader(NzCommand nzCommand, bool initializeReader)
     {
         _nzCommand = nzCommand ?? throw new ArgumentNullException(nameof(nzCommand));
-        _nzConnection = nzCommand.Connection as NzConnection ?? throw new ArgumentNullException(nameof(nzCommand.Connection));
+        _nzConnection = nzCommand.Connection as NzConnection ?? throw new ArgumentNullException(nameof(nzCommand), "The command is not associated with an NzConnection.");
         _singleRow = (nzCommand.RequestedBehavior & CommandBehavior.SingleRow) != 0;
 
         if (initializeReader)
@@ -97,6 +103,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     }
 
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override bool Read()
     {
@@ -161,6 +168,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         }
     }
 
+    /// <inheritdoc/>
     public override Task<bool> ReadAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -195,13 +203,10 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
             }
         }
 
-        var readTask = ReadAsyncCore(cancellationToken);
-        if (readTask.IsCompletedSuccessfully)
-        {
-            return Task.FromResult(readTask.Result);
-        }
-
-        return readTask.AsTask();
+        // ReadAsyncCore is a plain (non-async) method returning a ValueTask;
+        // awaiting its AsTask() already completes synchronously when the
+        // underlying work finished synchronously, so no special case is needed.
+        return ReadAsyncCore(cancellationToken).AsTask();
     }
 
     /// <summary>
@@ -258,6 +263,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return false;
     }
 
+    /// <inheritdoc/>
     public override void Close()
     {
         if (!_disposed && _opened)
@@ -293,9 +299,11 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     internal Task CloseAsync(CancellationToken cancellationToken)
         => CloseAsyncCore(cancellationToken);
 
+    /// <inheritdoc/>
     public override Task CloseAsync()
         => CloseAsyncCore(CancellationToken.None);
 
+    /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
         if (!_disposed && disposing)
@@ -307,6 +315,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         base.Dispose(disposing);
     }
 
+    /// <inheritdoc/>
     public override async ValueTask DisposeAsync()
     {
         if (!_disposed)
@@ -354,6 +363,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
      throw new InvalidOperationException("Reader is closed or disposed");
 
 
+    /// <inheritdoc/>
     public override object this[int ordinal]
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -364,6 +374,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         }
     }
 
+    /// <inheritdoc/>
     public override object this[string name]
     {
         get
@@ -388,17 +399,23 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
 
 
 
+    /// <inheritdoc/>
     public override int Depth => 0; // Netezza doesn't support nested results
 
+    /// <inheritdoc/>
     public override int FieldCount => _nzCommand.FieldCount;
 
+    /// <inheritdoc/>
     public override bool HasRows => _hasRows;
 
+    /// <inheritdoc/>
     public override bool IsClosed => !_opened || _disposed;
 
+    /// <inheritdoc/>
     public override int RecordsAffected => _nzCommand._recordsAffected;
 
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override bool GetBoolean(int ordinal)
     {
@@ -411,6 +428,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.boolValue;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override byte GetByte(int ordinal)
     {
@@ -423,6 +441,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.byteValue;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override char GetChar(int ordinal)
     {
@@ -435,6 +454,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.charValue;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override DateTime GetDateTime(int ordinal)
     {
@@ -448,6 +468,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     }
 
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override decimal GetDecimal(int ordinal)
     {
@@ -460,6 +481,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.decimalValue;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override double GetDouble(int ordinal)
     {
@@ -472,6 +494,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.doubleValue;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override float GetFloat(int ordinal)
     {
@@ -485,6 +508,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     }
 
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override short GetInt16(int ordinal)
     {
@@ -497,6 +521,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.int16Value;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override int GetInt32(int ordinal)
     {
@@ -509,6 +534,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.int32Value;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override long GetInt64(int ordinal)
     {
@@ -521,6 +547,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.int64Value;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override string GetString(int ordinal)
     {
@@ -533,6 +560,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return rw.stringValue ?? string.Empty;
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override object GetValue(int ordinal)
     {
@@ -541,6 +569,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return _nzCommand.GetValue(ordinal).GetValue();
     }
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override bool IsDBNull(int ordinal)
     {
@@ -549,9 +578,10 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return _nzCommand.IsDBNullFast(ordinal);
     }
 
+    /// <inheritdoc/>
     public override int GetValues(object[] values)
     {
-        if (values == null) throw new ArgumentNullException(nameof(values));
+        ArgumentNullException.ThrowIfNull(values);
 
         ValidateCanRead();
 
@@ -566,14 +596,15 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return copyCount;
     }
 
+    /// <inheritdoc/>
     public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length)
     {
         ValidateCanRead();
         ValidateOrdinal(ordinal);
 
-        if (dataOffset < 0) throw new ArgumentOutOfRangeException(nameof(dataOffset));
-        if (buffer != null && bufferOffset < 0) throw new ArgumentOutOfRangeException(nameof(bufferOffset));
-        if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
+        ArgumentOutOfRangeException.ThrowIfNegative(dataOffset, nameof(dataOffset));
+        if (buffer != null) ArgumentOutOfRangeException.ThrowIfNegative(bufferOffset, nameof(bufferOffset));
+        ArgumentOutOfRangeException.ThrowIfNegative(length, nameof(length));
 
         ref readonly var rw = ref _nzCommand.GetValue(ordinal);
         if (rw.typeCode == TypeCodeEx.DBNull || rw.typeCode == TypeCodeEx.Empty)
@@ -591,8 +622,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
             if (buffer is null)
                 return encoding.GetByteCount(text);
 
-            if (bufferOffset > buffer.Length)
-                throw new ArgumentOutOfRangeException(nameof(bufferOffset));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(bufferOffset, buffer.Length, nameof(bufferOffset));
             if (length > buffer.Length - bufferOffset)
                 throw new ArgumentException("The sum of bufferOffset and length is larger than the buffer size.");
 
@@ -652,10 +682,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
             return source.Length;
         }
 
-        if (bufferOffset > buffer.Length)
-        {
-            throw new ArgumentOutOfRangeException(nameof(bufferOffset));
-        }
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(bufferOffset, buffer.Length, nameof(bufferOffset));
 
         if (length > buffer.Length - bufferOffset)
         {
@@ -673,14 +700,15 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return toCopy;
     }
 
+    /// <inheritdoc/>
     public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length)
     {
         ValidateCanRead();
         ValidateOrdinal(ordinal);
 
-        if (dataOffset < 0) throw new ArgumentOutOfRangeException(nameof(dataOffset));
-        if (buffer != null && bufferOffset < 0) throw new ArgumentOutOfRangeException(nameof(bufferOffset));
-        if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
+        ArgumentOutOfRangeException.ThrowIfNegative(dataOffset, nameof(dataOffset));
+        if (buffer != null) ArgumentOutOfRangeException.ThrowIfNegative(bufferOffset, nameof(bufferOffset));
+        ArgumentOutOfRangeException.ThrowIfNegative(length, nameof(length));
 
         ref readonly var rw = ref _nzCommand.GetValue(ordinal);
         if (rw.typeCode == TypeCodeEx.DBNull || rw.typeCode == TypeCodeEx.Empty)
@@ -692,8 +720,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
             string text = rw.stringValue ?? string.Empty;
             if (buffer is null)
                 return text.Length;
-            if (bufferOffset > buffer.Length)
-                throw new ArgumentOutOfRangeException(nameof(bufferOffset));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(bufferOffset, buffer.Length, nameof(bufferOffset));
             if (length > buffer.Length - bufferOffset)
                 throw new ArgumentException("The sum of bufferOffset and length is larger than the buffer size.");
             if (dataOffset >= text.Length)
@@ -734,10 +761,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
             return source.Length;
         }
 
-        if (bufferOffset > buffer.Length)
-        {
-            throw new ArgumentOutOfRangeException(nameof(bufferOffset));
-        }
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(bufferOffset, buffer.Length, nameof(bufferOffset));
 
         if (length > buffer.Length - bufferOffset)
         {
@@ -762,6 +786,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// </summary>
     public override IEnumerator GetEnumerator() => new DbEnumerator(this, closeReader: false);
 
+    /// <inheritdoc/>
     public override string GetDataTypeName(int ordinal)
     {
         ValidateOrdinal(ordinal);
@@ -770,6 +795,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
 
 
 
+    /// <inheritdoc/>
     [return: DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicFields | DynamicallyAccessedMemberTypes.PublicProperties)]
     public override Type GetFieldType(int ordinal)
     {
@@ -777,6 +803,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return _nzCommand.GetFieldType(ordinal);
     }
 
+    /// <inheritdoc/>
     public override Guid GetGuid(int ordinal)
     {
         ValidateOrdinal(ordinal);
@@ -785,12 +812,14 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     }
 
 
+    /// <inheritdoc/>
     public override string GetName(int ordinal)
     {
         ValidateOrdinal(ordinal);
         return _nzCommand.GetName(ordinal);
     }
 
+    /// <inheritdoc/>
     public override int GetOrdinal(string name)
     {
         ValidateCanRead();
@@ -806,6 +835,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     }
 
     // Extension methods for better performance (if RowValue supports them)
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override T GetFieldValue<T>(int ordinal)
     {
@@ -905,6 +935,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return (T)rw.GetValue();
     }
 
+    /// <inheritdoc/>
     public override bool NextResult()
     {
         ThrowIfDisposed();
@@ -913,6 +944,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return _opened;
     }
 
+    /// <inheritdoc/>
     public override Task<bool> NextResultAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -932,6 +964,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         _columnSchema = null;
     }
 
+    /// <summary>Gets whether the reader is still open and able to advance to the next row.</summary>
     public bool ShouldContinue => _opened && !_disposed;
 
 
@@ -958,6 +991,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         }
     }
 
+    /// <inheritdoc/>
     public override DataTable? GetSchemaTable()
     {
         ValidateCanRead();
@@ -1068,6 +1102,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return _columnSchema;
     }
 
+    /// <summary>Gets the Netezza provider type oid of column <paramref name="ordinal"/> (see the NzType* constants on <see cref="NzConnection"/>).</summary>
     public int GetProviderType(int ordinal)
     {
         ValidateOrdinal(ordinal);
@@ -1075,6 +1110,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         return (int)fd.TypeOID;
     }
 
+    /// <summary>Gets the declared type name (e.g. VARCHAR(32)) of column <paramref name="ordinal"/>.</summary>
     public string GetDeclaredTypeName(int ordinal)
     {
         ValidateOrdinal(ordinal);

@@ -85,7 +85,7 @@ public sealed class NzReadBufferTests
             }
             finally
             {
-                buf.ReturnOversize(rented);
+                NzReadBuffer.ReturnOversize(rented);
             }
             Assert.Equal(before, buf.Capacity);
         }

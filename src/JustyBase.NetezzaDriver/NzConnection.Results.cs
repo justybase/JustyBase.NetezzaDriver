@@ -110,6 +110,7 @@ public sealed partial class NzConnection
 
     private RowValue[]? _row;
 
+    /// <summary>Gets or sets whether repeated string values are interned through the shared string pool during decoding.</summary>
     public bool UseStringPool { get; set; } = true;
 
     /// <summary>
@@ -129,7 +130,7 @@ public sealed partial class NzConnection
         if (buffer is not null)
         {
             _lazyOversizeBuffer = null;
-            _readBuffer?.ReturnOversize(buffer);
+            NzReadBuffer.ReturnOversize(buffer);
         }
     }
 
@@ -281,7 +282,7 @@ public sealed partial class NzConnection
             }
             finally
             {
-                _readBuffer.ReturnOversize(rented);
+                NzReadBuffer.ReturnOversize(rented);
             }
         }
     }
@@ -340,7 +341,7 @@ public sealed partial class NzConnection
             }
             finally
             {
-                _readBuffer.ReturnOversize(rented);
+                NzReadBuffer.ReturnOversize(rented);
             }
         }
     }
@@ -485,7 +486,7 @@ public sealed partial class NzConnection
                         string value = GetStandardString(curField, fieldDataP.Slice(2, cursize), _charVarcharEncodingImpl);
                         rowValue.typeCode = TypeCodeEx.String;
                         rowValue.stringValue = value;
-                        if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(), value);
+                        if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(CultureInfo.InvariantCulture), value);
                         break;
                     }
 
@@ -536,7 +537,7 @@ public sealed partial class NzConnection
                         }
                         rowValue.typeCode = TypeCodeEx.String;
                         rowValue.stringValue = value;
-                        if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(), value);
+                        if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(CultureInfo.InvariantCulture), value);
                         break;
                     }
 
@@ -549,7 +550,7 @@ public sealed partial class NzConnection
                         break;
                     }
 
-                case NzTypeIntvsAbsTimeFIX: //https://github.com/IBM/nzpy/issues/61 //TODO, SELECT CREATEDATE FROM SYSTEM.ADMIN._V_TABLE_STORAGE_STAT
+                case NzTypeIntvsAbsTimeFIX: // nzpy#61: catalog timestamp columns arrive as int64 microseconds
                     {
                         DateTime value = DateTypes.TimestampRecvInt(fieldDataP);
                         rowValue.typeCode = TypeCodeEx.DateTime;
@@ -750,7 +751,7 @@ public sealed partial class NzConnection
                     string value = GetStandardString(curField, fieldDataP.Slice(2, cursize), _charVarcharEncodingImpl);
                     rowValue.typeCode = TypeCodeEx.String;
                     rowValue.stringValue = value;
-                    if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(), value);
+                    if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(CultureInfo.InvariantCulture), value);
                     break;
                 }
 
@@ -799,7 +800,7 @@ public sealed partial class NzConnection
                     }
                     rowValue.typeCode = TypeCodeEx.String;
                     rowValue.stringValue = value;
-                    if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(), value);
+                    if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(CultureInfo.InvariantCulture), value);
                     break;
                 }
 
@@ -1248,21 +1249,11 @@ public sealed partial class NzConnection
                         rowValue.stringValue = NzConnectionHelpers.TextRecv(data, dataIdx, vlen - 4, sp);
                         break;
                 }
-                //TODO { 22, (FC_TEXT, VectorIn) },       // int2vector
-                //TODO{ 114, (FC_TEXT, JsonIn) },        // json
-                //TODO{ 1000, (FC_BINARY, ArrayRecv) },  // BOOL[]
-                //TODO{ 1003, (FC_BINARY, ArrayRecv) },  // NAME[]
-                //TODO{ 1005, (FC_BINARY, ArrayRecv) },  // INT2[]
-                //TODO{ 1007, (FC_BINARY, ArrayRecv) },  // INT4[]
-                //TODO{ 1009, (FC_BINARY, ArrayRecv) },  // TEXT[]
-                //TODO{ 1014, (FC_BINARY, ArrayRecv) },  // CHAR[]
-                //TODO{ 1015, (FC_BINARY, ArrayRecv) },  // VARCHAR[]
-                //TODO{ 1016, (FC_BINARY, ArrayRecv) },  // INT8[]
-                //TODO{ 1021, (FC_BINARY, ArrayRecv) },  // FLOAT4[]
-                //TODO{ 1022, (FC_BINARY, ArrayRecv) },  // FLOAT8[]
-                //TODO{ 1231, (FC_TEXT, ArrayIn) },      // NUMERIC[]
-                //TODO{ 1263, (FC_BINARY, ArrayRecv) },  // cstring[]
-                //TODO{{ 3802, (FC_TEXT, JsonIn) }        // jsonb
+                // Not decoded element-wise: array-typed columns (BOOL[],
+                // INT2/4/8[], TEXT[]/CHAR[]/VARCHAR[], NUMERIC[], NAME[],
+                // cstring[]), int2vector (22) and JSON/JSONB (114/3802)
+                // fall through the default case above and surface as their
+                // raw payload string. See src/docs/data_types.md.
                 dataIdx += vlen - 4;
             }
         }
@@ -1275,7 +1266,7 @@ public sealed partial class NzConnection
         var command = values[0];
         if (_commandsWithCount.Contains(command))
         {
-            int rowCount = int.Parse(values[^1]);
+            int rowCount = int.Parse(values[^1], CultureInfo.InvariantCulture);
             if (nzCommand._recordsAffected == -1)
             {
                 nzCommand._recordsAffected = rowCount;
@@ -1403,6 +1394,7 @@ public sealed partial class NzConnection
     //    );
     //}
 
+    /// <summary>Unpacks the four fields of a binary-protocol bulk/error header (int32, int16, int32, byte) starting at <paramref name="index"/>.</summary>
     public static (int, short, int, byte) IHICUnpack(byte[] data, int index)
     {
         if (data.Length < 11)

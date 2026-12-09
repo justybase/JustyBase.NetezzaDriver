@@ -276,10 +276,17 @@ public sealed class TlsHandshakeTests
             // SChannel cannot use ephemeral private keys for a server certificate.
             // Round-trip through PKCS#12 with a persisted key set for the test.
             byte[] pfx = ephemeral.Export(X509ContentType.Pfx);
+#if NET9_0_OR_GREATER
             X509Certificate2 server = X509CertificateLoader.LoadPkcs12(
                 pfx,
                 password: null,
                 X509KeyStorageFlags.DefaultKeySet);
+#else
+            X509Certificate2 server = new X509Certificate2(
+                pfx,
+                (string?)null,
+                X509KeyStorageFlags.DefaultKeySet);
+#endif
 
             string caPath = Path.Combine(
                 Path.GetTempPath(),

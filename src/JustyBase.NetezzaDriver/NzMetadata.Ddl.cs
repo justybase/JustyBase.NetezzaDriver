@@ -4,6 +4,7 @@ namespace JustyBase.NetezzaDriver;
 
 public sealed partial class NzMetadata
 {
+    /// <summary>Get table ddl asynchronously.</summary>
     public async Task<string> GetTableDdlAsync(string table, string? schema = null, string? database = null)
     {
         (schema, table) = NormalizeObjectName(table, schema);
@@ -19,6 +20,7 @@ public sealed partial class NzMetadata
         return BuildTableDdl(database, schema, table, columns, distribution, organization, keys, comment);
     }
 
+    /// <summary>Get view ddl asynchronously.</summary>
     public async Task<string> GetViewDdlAsync(string view, string? schema = null, string? database = null)
     {
         (schema, view) = NormalizeObjectName(view, schema);
@@ -27,7 +29,7 @@ public sealed partial class NzMetadata
         sql += " ORDER BY schema, viewname";
         var rows = await ExecuteQueryAsync(sql, r => new ViewDdlRow(Text(r, 0)!, Text(r, 1)!, Text(r, 2))).ConfigureAwait(false);
         RequireUniqueSchema(rows.Select(row => row.Schema), view);
-        var selected = rows.FirstOrDefault() ?? throw new ArgumentException($"View {view} not found");
+        var selected = (rows.Count > 0 ? rows[0] : null) ?? throw new ArgumentException($"View {view} not found");
         if (string.IsNullOrWhiteSpace(selected.Definition))
             throw new ArgumentException($"View {selected.Schema}.{view} has no definition");
         database ??= await GetCurrentDatabaseAsync().ConfigureAwait(false) ?? "UNKNOWN";
@@ -54,6 +56,7 @@ public sealed partial class NzMetadata
         return string.Join("\n", lines);
     }
 
+    /// <summary>Get procedure ddl asynchronously.</summary>
     public async Task<string> GetProcedureDdlAsync(string procedure, string? schema = null, string? database = null)
     {
         (schema, procedure) = NormalizeObjectName(procedure, schema);
@@ -68,7 +71,7 @@ public sealed partial class NzMetadata
         RequireUniqueSchema(rows.Select(row => row.Schema), procedure);
         if (rows.Count > 1)
             throw new ArgumentException($"Procedure {procedure} has multiple overloads; pass its signature");
-        var selected = rows.FirstOrDefault() ?? throw new ArgumentException($"Procedure {procedure} not found");
+        var selected = (rows.Count > 0 ? rows[0] : null) ?? throw new ArgumentException($"Procedure {procedure} not found");
         database ??= await GetCurrentDatabaseAsync().ConfigureAwait(false) ?? "UNKNOWN";
         var arguments = selected.Arguments?.Trim() ?? "";
         var argumentsClause = arguments.Length == 0 ? "()"
@@ -92,14 +95,17 @@ public sealed partial class NzMetadata
         return string.Join("\n", lines);
     }
 
+    /// <summary>Get tables ddl asynchronously.</summary>
     public Task<IReadOnlyList<NzDdlBatchResult>> GetTablesDdlAsync(
         string? schema = null, string? pattern = null, IReadOnlyList<string>? tables = null) =>
         GetBatchDdlAsync(DdlKind.Table, schema, pattern, tables);
 
+    /// <summary>Get views ddl asynchronously.</summary>
     public Task<IReadOnlyList<NzDdlBatchResult>> GetViewsDdlAsync(
         string? schema = null, string? pattern = null, IReadOnlyList<string>? views = null) =>
         GetBatchDdlAsync(DdlKind.View, schema, pattern, views);
 
+    /// <summary>Get procedures ddl asynchronously.</summary>
     public Task<IReadOnlyList<NzDdlBatchResult>> GetProceduresDdlAsync(
         string? schema = null, string? pattern = null, IReadOnlyList<string>? procedures = null) =>
         GetBatchDdlAsync(DdlKind.Procedure, schema, pattern, procedures);
@@ -220,6 +226,7 @@ public sealed partial class NzMetadata
         return string.Join("\n", lines);
     }
 
+    /// <summary>Get external table ddl asynchronously.</summary>
     public async Task<string> GetExternalTableDdlAsync(
         string table, string? schema = null, string? database = null)
     {
@@ -234,7 +241,7 @@ public sealed partial class NzMetadata
             Enumerable.Range(0, ExternalOptions.Length)
                 .Select(index => r.IsDBNull(index + 3) ? null : r.GetValue(index + 3)).ToArray())).ConfigureAwait(false);
         RequireUniqueSchema(rows.Select(row => row.Schema), table);
-        var selected = rows.FirstOrDefault() ?? throw new ArgumentException($"External table {table} not found");
+        var selected = (rows.Count > 0 ? rows[0] : null) ?? throw new ArgumentException($"External table {table} not found");
         var layoutIndex = Array.FindIndex(ExternalOptions, option => option.Keyword == "LAYOUT");
         var catalogLayout = selected.Options[layoutIndex];
         var catalogLayoutText = Convert.ToString(catalogLayout, System.Globalization.CultureInfo.InvariantCulture)?.Trim() ?? "";
@@ -294,6 +301,7 @@ public sealed partial class NzMetadata
         return string.Join("\n", lines);
     }
 
+    /// <summary>Get synonym ddl asynchronously.</summary>
     public async Task<string> GetSynonymDdlAsync(
         string synonym, string? schema = null, string? database = null)
     {
@@ -305,7 +313,7 @@ public sealed partial class NzMetadata
             Text(r, 0)!, Text(r, 1), Text(r, 2)!, Text(r, 3)!,
             Text(r, 4), Text(r, 5), Text(r, 6))).ConfigureAwait(false);
         RequireUniqueSchema(rows.Select(row => row.Schema), synonym);
-        var selected = rows.FirstOrDefault() ?? throw new ArgumentException($"Synonym {synonym} not found");
+        var selected = (rows.Count > 0 ? rows[0] : null) ?? throw new ArgumentException($"Synonym {synonym} not found");
         database ??= await GetCurrentDatabaseAsync().ConfigureAwait(false) ?? "UNKNOWN";
         var parts = SplitIdentifierPath(selected.Reference);
         if (parts.Count == 1 && selected.RefDatabase is not null)

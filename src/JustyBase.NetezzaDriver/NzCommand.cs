@@ -7,9 +7,10 @@ using System.Runtime.CompilerServices;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>ADO.NET command bound to an <see cref="NzConnection"/>. Executes SQL text with named or positional parameters rendered as escaped literals.</summary>
 public sealed class NzCommand : DbCommand
 {
-    internal PreparedStatement? NewPreparedStatement { get; set; } = null;
+    internal PreparedStatement? NewPreparedStatement { get; set; }
 
     internal Sylvan? GetColumnStringPool(int colnum)
     {
@@ -28,6 +29,7 @@ public sealed class NzCommand : DbCommand
 
     internal void AddNotice(string notice) => _notices.Add(notice);
 
+    /// <summary>Installs a decoded row as the current row of this command (used by the result pipeline).</summary>
     public void AddRow(RowValue[] row)
     {
         _row = row;
@@ -56,6 +58,7 @@ public sealed class NzCommand : DbCommand
         NewPreparedStatement = null;
     }
 
+    /// <summary>Returns a reference to the decoded value of column <paramref name="ordinal"/> in the current row without boxing.</summary>
     public ref RowValue GetValue(int ordinal)
     {
         if (_lazyRow)
@@ -90,12 +93,14 @@ public sealed class NzCommand : DbCommand
         _connection = null!;
     }
 
+    /// <summary>Nz command.</summary>
     public NzCommand(NzConnection connection)
     {
         _noticesView = _notices.AsReadOnly();
         _connection = connection;
         connection.SetNzCommand(this);
     }
+    /// <summary>Nz command.</summary>
     public NzCommand(string sql, NzConnection connection)
     {
         _noticesView = _notices.AsReadOnly();
@@ -159,6 +164,7 @@ public sealed class NzCommand : DbCommand
     //    return NewPreparedStatement.Description![fieldNum].TypeOID;
     //}
 
+    /// <summary>Gets the number of columns in the current result set, or 0 when there is none.</summary>
     public int FieldCount => NewPreparedStatement?.FieldCount ?? 0;
 
     /// <summary>
@@ -300,8 +306,10 @@ public sealed class NzCommand : DbCommand
     private UpdateRowSource _updatedRowSource = UpdateRowSource.Both;
     private DbTransaction? _transaction;
 
+    /// <inheritdoc/>
     [AllowNull]
     public override string CommandText { get; set; } = string.Empty;
+    /// <inheritdoc/>
     public override int CommandTimeout
     {
         get => _commandTimeout >= 0
@@ -319,6 +327,7 @@ public sealed class NzCommand : DbCommand
             _commandTimeout = value;
         }
     }
+    /// <inheritdoc/>
     public override CommandType CommandType
     {
         get => _commandType;
@@ -331,6 +340,7 @@ public sealed class NzCommand : DbCommand
             _commandType = value;
         }
     }
+    /// <inheritdoc/>
     protected override DbConnection? DbConnection
     {
         get => _connection;
@@ -341,19 +351,24 @@ public sealed class NzCommand : DbCommand
         }
     }
 
+    /// <inheritdoc/>
     protected override DbParameterCollection DbParameterCollection => _parameters;
+    /// <summary>Gets the parameter collection of this command as its concrete type.</summary>
     public new NzParameterCollection Parameters => _parameters;
 
+    /// <inheritdoc/>
     protected override DbTransaction? DbTransaction
     {
         get => _transaction;
         set => _transaction = value;
     }
+    /// <inheritdoc/>
     public override bool DesignTimeVisible
     {
         get => _designTimeVisible;
         set => _designTimeVisible = value;
     }
+    /// <inheritdoc/>
     public override UpdateRowSource UpdatedRowSource
     {
         get => _updatedRowSource;
@@ -369,15 +384,18 @@ public sealed class NzCommand : DbCommand
         _notices.Clear();
     }
 
+    /// <inheritdoc/>
     public override void Cancel()
     {
         _connection!.CancelQuery();
     }
 
+    /// <inheritdoc/>
     protected override DbParameter CreateDbParameter()
     {
         return new NzParameter();
     }
+    /// <inheritdoc/>
     protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
     {
         try
@@ -408,6 +426,7 @@ public sealed class NzCommand : DbCommand
         }
     }
 
+    /// <inheritdoc/>
     protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -439,12 +458,14 @@ public sealed class NzCommand : DbCommand
         }
     }
 
+    /// <inheritdoc/>
     public override int ExecuteNonQuery()
     {
         Execute(CommandText);
         return _recordsAffected;
     }
 
+    /// <inheritdoc/>
     public override async Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -452,6 +473,7 @@ public sealed class NzCommand : DbCommand
         return _recordsAffected;
     }
 
+    /// <inheritdoc/>
     public override object? ExecuteScalar()
     {
         using var rdr = ExecuteDbDataReader(CommandBehavior.SingleRow);
@@ -462,6 +484,7 @@ public sealed class NzCommand : DbCommand
         return null;
     }
 
+    /// <inheritdoc/>
     public override async Task<object?> ExecuteScalarAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -494,6 +517,7 @@ public sealed class NzCommand : DbCommand
         }
     }
 
+    /// <inheritdoc/>
     public override void Prepare()
     {
         // no-op: server-side prepared statements are not exposed via ADO.NET parameters

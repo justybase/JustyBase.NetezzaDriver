@@ -17,10 +17,30 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
   of the value and is now returned verbatim, matching the Python and Java
   drivers.
 
+- Wire-protocol and catalog numeric parsing now always uses the invariant
+  culture. Values previously parsed under the process culture could be
+  misread on comma-decimal locales.
+- Array-typed and JSON/JSONB columns are now documented as not decoded
+  element-wise; they surface as their raw payload text (no behaviour change).
+
 - `TIMETZ` with a stored zero zone rendered as `-00`. Netezza normalises
   `-00` to `+00` (`'12:34:56-00'::TIMETZ = '12:34:56+00'::TIMETZ` is true),
   so a zero zone now renders as `+00`. Every other offset was already
   correct.
+
+### Internal
+
+- Quality gates hardened: the shipped driver builds with
+  `AnalysisLevel=latest-recommended`, `TreatWarningsAsErrors` and code style
+  enforced in-build; BannedApiAnalyzers forbids blocking waits
+  (`Task.Result`/`Wait`, `Thread.Sleep`) in the driver.
+- XML API documentation is now generated and shipped inside the package
+  (every public member documented; overrides use `<inheritdoc/>`).
+- The `Unit` test suite now also runs on `net8.0`/`net9.0`; the Examples
+  project joined the solution so CI format/build gates cover it.
+- CI gained a NativeAOT smoke job (publishes and runs
+  `tools/JustyBase.NetezzaDriver.AotSmoke`) and an ApiCompat gate against
+  the shipped 1.12.3 package.
 
 ### Tests
 

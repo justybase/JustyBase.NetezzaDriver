@@ -112,22 +112,22 @@ internal static class NzConnectionHelpers
     internal static Int16 ByteRecvTyped(byte[] data, int offset, int length)
     {
         //Int16 to be in pair with ODBC
-        return (Int16)SByte.Parse(data.AsSpan().Slice(offset, length));
+        return (Int16)SByte.Parse(data.AsSpan().Slice(offset, length), CultureInfo.InvariantCulture);
     }
 
     internal static long Int8RecvTyped(byte[] data, int offset, int length)
     {
-        return long.Parse(data.AsSpan().Slice(offset, length));
+        return long.Parse(data.AsSpan().Slice(offset, length), CultureInfo.InvariantCulture);
     }
 
     internal static Int16 Int2RecvTyped(byte[] data, int offset, int length)
     {
-        return Int16.Parse(data.AsSpan().Slice(offset, length));
+        return Int16.Parse(data.AsSpan().Slice(offset, length), CultureInfo.InvariantCulture);
     }
 
     internal static int Int4RecvTyped(byte[] data, int offset, int length)
     {
-        return Int32.Parse(data.AsSpan().Slice(offset, length));
+        return Int32.Parse(data.AsSpan().Slice(offset, length), CultureInfo.InvariantCulture);
     }
 
     internal static float Float4RecvTyped(byte[] data, int offset, int length)
@@ -150,9 +150,7 @@ internal static class NzConnectionHelpers
         return decimal.Parse(sp, CultureInfo.InvariantCulture);
     }
 
-    /// <summary>
-    /// Receives timestamp with timezone as integer from PostgreSQL data stream
-    /// </summary>
+    // Receives timestamp with timezone as integer from PostgreSQL data stream
     //private object TimestamptzRecvInteger(byte[] data, int offset, int length)
     //{
     //    Debug.Fail("TimestamptzRecvInteger usage");
@@ -161,9 +159,7 @@ internal static class NzConnectionHelpers
     //    return Encoding.ASCII.GetString(data, offset, length);
     //}
 
-    /// <summary>
-    /// Converts C# decimal to PostgreSQL numeric format
-    /// </summary>
+    // Converts C# decimal to PostgreSQL numeric format
     //private byte[] NumericOut(decimal d)
     //{
     //    Debug.Assert(false);

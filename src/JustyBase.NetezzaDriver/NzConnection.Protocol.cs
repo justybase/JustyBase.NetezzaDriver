@@ -186,7 +186,7 @@ public sealed partial class NzConnection
         await _readBuffer!.ReadExactlyAsync(buf.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
         return buf;
     }
-    private void WriteSpan(Span<byte> buf)
+    private void WriteSpan(ReadOnlySpan<byte> buf)
     {
         _stream.Write(buf);
     }
@@ -217,12 +217,14 @@ public sealed partial class NzConnection
         }
     }
 
+    /// <summary>Represents a void.</summary>
     public delegate void NzNoticeEventHandler(object sender, NzNoticeEventArgs e);
+    /// <summary>Occurs when the server sends a notice message during command execution.</summary>
     public event NzNoticeEventHandler? NoticeReceived;
 
     private void OnNoticeReceived(string notice, NzCommand nzCommand)
     {
-        if (notice.StartsWith("NOTICE:"))
+        if (notice.StartsWith("NOTICE:", StringComparison.Ordinal))
         {
             notice = notice["NOTICE:".Length..];
         }
@@ -237,6 +239,7 @@ public sealed partial class NzConnection
     }
 
     private TimeSpan _defaultCommandTimeout = TimeSpan.FromSeconds(60);
+    /// <summary>Gets or sets the corresponding value.</summary>
     public TimeSpan DefaultCommandTimeout
     {
         get => _defaultCommandTimeout;
@@ -246,6 +249,7 @@ public sealed partial class NzConnection
             CommandTimeout = value;
         }
     }
+    /// <summary>Initializes a new instance of the FromSeconds class.</summary>
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(60);
     /// <summary>
     /// Gets whether external-table transfers are enabled for <see cref="NzBulkCopy"/>.
@@ -254,8 +258,10 @@ public sealed partial class NzConnection
     public bool BulkInsertEnabled => _bulkInsertEnabled;
 
     private NzMetadata? _metadata;
+    /// <summary>Nz metadata.</summary>
     public NzMetadata Meta => _metadata ??= new NzMetadata(this);
 
+    /// <inheritdoc/>
     [AllowNull]
     public override string ConnectionString
     {
@@ -287,6 +293,7 @@ public sealed partial class NzConnection
         ApplyTransportOptions(parameters, SecurityLevelCode.PreferredUnsecured, fallbackCertificatePath: null);
     }
 
+    /// <summary>Gets the connection string with the password redacted; safe to write to logs.</summary>
     public string SafeConnectionString =>
         CreateConnectionStringBuilder(NzConnectionStringBuilder.RedactedPassword).SafeConnectionString;
 
@@ -332,14 +339,18 @@ public sealed partial class NzConnection
         return builder;
     }
 
+    /// <inheritdoc/>
     public override string Database => _database;
 
+    /// <inheritdoc/>
     public override string DataSource => _host;
 
     private string _serverVersion = "";
+    /// <inheritdoc/>
     public override string ServerVersion => _serverVersion;
 
     private ConnectionState _state = ConnectionState.Closed;
+    /// <inheritdoc/>
     public override ConnectionState State => _state;
 
     internal void SetState(ConnectionState state)
@@ -487,6 +498,7 @@ public sealed partial class NzConnection
         => timeoutSource is not null && timeoutSource.IsCancellationRequested && !callerToken.IsCancellationRequested;
 
 
+    /// <summary>Executes <paramref name="query"/> with <paramref name="nzCommand"/> setup and returns whether a result was produced.</summary>
     public bool Execute(NzCommand nzCommand, string query)
     {
         PreExecution(nzCommand, query);
@@ -506,6 +518,7 @@ public sealed partial class NzConnection
         return response;
     }
 
+    /// <summary>Execute asynchronously.</summary>
     public async Task<bool> ExecuteAsync(NzCommand nzCommand, string query, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -582,8 +595,8 @@ public sealed partial class NzConnection
 
                 var more = await IntepretReturnedByteAsync(
                     nzCommand,
-                    drainSource.Token,
-                    discardRows: true).ConfigureAwait(false);
+                    discardRows: true,
+                    cancellationToken: drainSource.Token).ConfigureAwait(false);
                 if (!more)
                 {
                     return true;
@@ -607,6 +620,7 @@ public sealed partial class NzConnection
         }
     }
 
+    /// <summary>Executes <paramref name="query"/> and returns a streaming reader over its result set.</summary>
     public NzDataReader ExecuteReader(NzCommand nzCommand, string query)
     {
         PreExecution(nzCommand, query);
@@ -620,6 +634,7 @@ public sealed partial class NzConnection
         return rdr;
     }
 
+    /// <summary>Execute reader asynchronously.</summary>
     public async Task<NzDataReader> ExecuteReaderAsync(NzCommand nzCommand, string query, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -778,13 +793,13 @@ public sealed partial class NzConnection
                 await ReadNextResponseByteAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            var res = await IntepretReturnedByteAsync(nzCommand, cancellationToken).ConfigureAwait(false);
+            var res = await IntepretReturnedByteAsync(nzCommand, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (_error != null)
             {
                 while (res && _shouldReadByte)
                 {
                     await ReadNextResponseByteAsync(cancellationToken).ConfigureAwait(false);
-                    res = await IntepretReturnedByteAsync(nzCommand, cancellationToken).ConfigureAwait(false);
+                    res = await IntepretReturnedByteAsync(nzCommand, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 throw CreateCurrentException();
             }
@@ -841,13 +856,13 @@ public sealed partial class NzConnection
                 await ReadNextResponseByteAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            var res = await IntepretReturnedByteAsync(nzCommand, cancellationToken, discardRows: true).ConfigureAwait(false);
+            var res = await IntepretReturnedByteAsync(nzCommand, discardRows: true, cancellationToken: cancellationToken).ConfigureAwait(false);
             if (_error != null)
             {
                 while (res && _shouldReadByte)
                 {
                     await ReadNextResponseByteAsync(cancellationToken).ConfigureAwait(false);
-                    res = await IntepretReturnedByteAsync(nzCommand, cancellationToken, discardRows: true).ConfigureAwait(false);
+                    res = await IntepretReturnedByteAsync(nzCommand, discardRows: true, cancellationToken: cancellationToken).ConfigureAwait(false);
                 }
                 throw CreateCurrentException();
             }
@@ -1069,7 +1084,7 @@ public sealed partial class NzConnection
         long offset = ProtocolReadOffset;
         var value = _readBuffer!.ReadInt32BigEndian(out uint raw);
         if (_logger?.IsEnabled(LogLevel.Debug) == true)
-            LogProtocolLength(field, raw.ToString("X8"), value, offset);
+            LogProtocolLength(field, raw.ToString("X8", CultureInfo.InvariantCulture), value, offset);
         return value;
     }
 
@@ -1084,7 +1099,7 @@ public sealed partial class NzConnection
         long offset = ProtocolReadOffset;
         var value = _readBuffer!.ReadInt16BigEndian(out ushort raw);
         if (_logger?.IsEnabled(LogLevel.Debug) == true)
-            LogProtocolLength(field, raw.ToString("X4"), value, offset);
+            LogProtocolLength(field, raw.ToString("X4", CultureInfo.InvariantCulture), value, offset);
         return checked((short)ValidateProtocolLength(value, field, allowZero));
     }
 
@@ -1096,7 +1111,7 @@ public sealed partial class NzConnection
         await _readBuffer!.EnsureAsync(sizeof(int), cancellationToken).ConfigureAwait(false);
         var value = _readBuffer.ReadInt32BigEndian(out uint raw);
         if (_logger?.IsEnabled(LogLevel.Debug) == true)
-            LogProtocolLength(field, raw.ToString("X8"), value, offset);
+            LogProtocolLength(field, raw.ToString("X8", CultureInfo.InvariantCulture), value, offset);
         return value;
     }
 
@@ -1118,7 +1133,7 @@ public sealed partial class NzConnection
         await _readBuffer!.EnsureAsync(sizeof(short), cancellationToken).ConfigureAwait(false);
         var value = _readBuffer.ReadInt16BigEndian(out ushort raw);
         if (_logger?.IsEnabled(LogLevel.Debug) == true)
-            LogProtocolLength(field, raw.ToString("X4"), value, offset);
+            LogProtocolLength(field, raw.ToString("X4", CultureInfo.InvariantCulture), value, offset);
         return checked((short)ValidateProtocolLength(value, field, allowZero));
     }
 

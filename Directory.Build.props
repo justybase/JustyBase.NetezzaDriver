@@ -1,0 +1,26 @@
+<Project>
+
+  <!--
+    Repository-wide quality gates (Phase 0, SOTA hardening).
+    Every project in this repository inherits these; individual projects may
+    only narrow them with a documented reason in the project file itself.
+
+    * latest-recommended analyzers + code style run during the build, not
+      only in an editor, and any diagnostic fails the build.
+    * TreatWarningsAsErrors also covers restore/SDK warnings, so a new
+      out-of-support target framework or a floating package version fails
+      loudly instead of shipping silently.
+  -->
+  <PropertyGroup>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <!--
+    The shipped driver opts into the full recommended analyzer set in its own
+    project file. Test/tooling projects intentionally stay on the SDK default
+    rule set: their warnings still fail the build (TreatWarningsAsErrors),
+    but test naming/arrange idioms are not held to product API rules.
+  -->
+
+</Project>

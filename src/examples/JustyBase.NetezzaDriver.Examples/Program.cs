@@ -1,19 +1,19 @@
-using System.Diagnostics;
 using JustyBase.NetezzaDriver.Examples.Examples;
+using System.Diagnostics;
 
 // Example runner — each example reads connection settings from environment variables:
 //   NZ_DEV_HOST, NZ_DEV_PORT (default 5480), NZ_DEV_DB, NZ_DEV_USER, NZ_DEV_PASSWORD
 
 var examples = new Dictionary<string, (string Description, Func<Task> Run)>
 {
-    ["1"] = ("Basic Query (sync + async)",          BasicQuery.RunAsync),
-    ["2"] = ("Parameterized Queries",                ParameterizedQueries.RunAsync),
-    ["3"] = ("Transactions (commit / rollback)",     Transactions.RunAsync),
-    ["4"] = ("Connection Pooling",                   ConnectionPooling.RunAsync),
-    ["5"] = ("Metadata / Catalog Introspection",     MetadataIntrospection.RunAsync),
+    ["1"] = ("Basic Query (sync + async)", BasicQuery.RunAsync),
+    ["2"] = ("Parameterized Queries", ParameterizedQueries.RunAsync),
+    ["3"] = ("Transactions (commit / rollback)", Transactions.RunAsync),
+    ["4"] = ("Connection Pooling", ConnectionPooling.RunAsync),
+    ["5"] = ("Metadata / Catalog Introspection", MetadataIntrospection.RunAsync),
     ["6"] = ("Async Operations, Streaming + Cancellation", AsyncOperations.RunAsync),
-    ["7"] = ("Timeout and Query Cancel",             TimeoutAndCancel.RunAsync),
-    ["8"] = ("Error Handling & Server Diagnostics",  ErrorHandling.RunAsync),
+    ["7"] = ("Timeout and Query Cancel", TimeoutAndCancel.RunAsync),
+    ["8"] = ("Error Handling & Server Diagnostics", ErrorHandling.RunAsync),
 };
 
 Console.WriteLine("JustyBase.NetezzaDriver — Examples");

@@ -108,7 +108,7 @@ public sealed class NzBulkCopy
         return await WriteMaterializedAsync(rows, cancellationToken).ConfigureAwait(false);
     }
 
-    private int WriteMaterialized(IReadOnlyList<object?[]> rows)
+    private int WriteMaterialized(List<object?[]> rows)
     {
         ValidateConnectionAndDestination();
         int columnCount = ValidateRows(rows);
@@ -142,7 +142,7 @@ public sealed class NzBulkCopy
     }
 
     private async Task<int> WriteMaterializedAsync(
-        IReadOnlyList<object?[]> rows,
+        List<object?[]> rows,
         CancellationToken cancellationToken)
     {
         ValidateConnectionAndDestination();
@@ -187,7 +187,7 @@ public sealed class NzBulkCopy
         _ = FormatIdentifierPath(DestinationTableName, allowQualified: true);
     }
 
-    private int ValidateRows(IReadOnlyList<object?[]> rows)
+    private int ValidateRows(List<object?[]> rows)
     {
         if (rows.Count == 0)
             return 0;

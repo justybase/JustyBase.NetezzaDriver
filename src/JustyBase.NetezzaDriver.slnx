@@ -4,4 +4,6 @@
   <Project Path="JustyBase.NetezzaDriver.TestSupport/JustyBase.NetezzaDriver.TestSupport.csproj" />
   <Project Path="JustyBase.NetezzaDriver/JustyBase.NetezzaDriver.csproj" />
   <Project Path="../tools/JustyBase.NetezzaDriver.Conformance/JustyBase.NetezzaDriver.Conformance.csproj" />
+  <Project Path="examples/JustyBase.NetezzaDriver.Examples/JustyBase.NetezzaDriver.Examples.csproj" />
+  <Project Path="../tools/JustyBase.NetezzaDriver.AotSmoke/JustyBase.NetezzaDriver.AotSmoke.csproj" />
 </Solution>

@@ -42,7 +42,8 @@ public sealed class WireReplayTests
 
             Assert.True(File.Exists(path), $"Missing wire fixture {name}.");
             Assert.Equal(bytes, new FileInfo(path).Length);
-            Assert.Equal(expected, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))));
+            // Convert.ToHexStringLower is .NET 9+; the lowercase form is portable.
+            Assert.Equal(expected, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant());
             checkedFiles++;
         }
 

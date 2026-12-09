@@ -2,6 +2,7 @@ using JustyBase.NetezzaDriver.AbortQuery;
 using JustyBase.NetezzaDriver.Utility;
 using Microsoft.Extensions.Logging;
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -213,6 +214,10 @@ internal sealed class Handshake
             ? PGUtil.Skip4BytesAsync(_stream, _skipScratchBuffer, num, cancellationToken)
             : new ValueTask(PGUtil.Skip4BytesAsync(_stream, num, cancellationToken));
 
+    // CA5351: MD5 is mandated by the Netezza AUTH_REQ_MD5 handshake - the
+    // server asks for exactly this digest of salt+password. It is a protocol
+    // compatibility hash, not a credential-storage choice.
+    [SuppressMessage("Security", "CA5351:ConnAuthenticate", Justification = "MD5 password hashing is required by the Netezza wire-protocol authentication handshake.")]
     private bool ConnAuthenticate(string password)
     {
         var beresp = _stream.ReadByte();
@@ -297,6 +302,8 @@ internal sealed class Handshake
         }
     }
 
+    // CA5351: see ConnAuthenticate - MD5 is mandated by the handshake.
+    [SuppressMessage("Security", "CA5351:ConnAuthenticateAsync", Justification = "MD5 password hashing is required by the Netezza wire-protocol authentication handshake.")]
     private async Task<bool> ConnAuthenticateAsync(string password, CancellationToken cancellationToken = default)
     {
         var beresp = await ReadByteAsync(cancellationToken).ConfigureAwait(false);
@@ -588,7 +595,7 @@ internal sealed class Handshake
         }
 
         var beresp = _stream.ReadByte();
-        _logger?.LogInformation("Backend response: {beresp}", beresp);
+        _logger?.LogInformation("Backend response: {Beresp}", beresp);
 
         if (beresp == (byte)'N')
         {
@@ -620,7 +627,7 @@ internal sealed class Handshake
         }
 
         var beresp = await ReadByteAsync(cancellationToken).ConfigureAwait(false);
-        _logger?.LogInformation("Backend response: {beresp}", beresp);
+        _logger?.LogInformation("Backend response: {Beresp}", beresp);
 
         if (beresp == (byte)'N')
         {
@@ -949,7 +956,7 @@ internal sealed class Handshake
         byte[] userBytes = Encoding.UTF8.GetBytes(user);
         short information = HSV2_USER;
         PGUtil.WriteInt32(_stream, (int)(2 + userBytes.Length + 1 + 4));
-        PGUtil.WriteInt16(_stream, information);///2
+        PGUtil.WriteInt16(_stream, information); // 2
         _stream.Write(userBytes); // userBytes.Length 
         _stream.WriteByte((byte)0); // 1
         _stream.Flush();
@@ -980,16 +987,9 @@ internal sealed class Handshake
                         information = pgOptions is null ? HSV2_CLIENT_TYPE : HSV2_OPTIONS;
                         continue;
                     case HSV2_OPTIONS:
-                        if (pgOptions != null)
-                        {
-                            // TODO !!
-                            //var tmpBytes = Encoding.UTF8.GetBytes(pgOptions);
-                            //PGUtil.WriteInt32_I(_sock, (4 + tmpBytes.Length + 1 + 4));
-                            //PGUtil.WriteInt16_H(_sock, information);//2
-                            //_sock.Write(tmpBytes); // tmpBytes.Length
-                            //_sock.WriteByte((byte)0); // 1
-                            //_sock.Flush();
-                        }
+                        // HSV2_OPTIONS carries no payload in this driver: the
+                        // pgOptions value is accepted for nzpy compatibility
+                        // but never sent. Advance to the next handshake step.
                         information = HSV2_CLIENT_TYPE;
                         continue;
                     case HSV2_CLIENT_TYPE:
@@ -1109,7 +1109,7 @@ internal sealed class Handshake
         byte[] userBytes = Encoding.UTF8.GetBytes(user);
         short information = HSV2_USER;
         PGUtil.WriteInt32(_stream, (int)(2 + userBytes.Length + 1 + 4));
-        PGUtil.WriteInt16(_stream, information);///2
+        PGUtil.WriteInt16(_stream, information); // 2
         _stream.Write(userBytes); // userBytes.Length 
         _stream.WriteByte((byte)0); // 1
         _stream.Flush();
@@ -1143,7 +1143,7 @@ internal sealed class Handshake
                         _stream.Write(_guardiumClientOSBytes);
                         _stream.WriteByte((byte)0);
                         _stream.Flush();
-                        _logger?.LogDebug("Client OS: {guardium_clientOS}", _guardiumClientOS);
+                        _logger?.LogDebug("Client OS: {GuardiumClientOs}", _guardiumClientOS);
                         information = HSV2_CLIENT_HOST_NAME;
                         continue;
 
@@ -1154,7 +1154,7 @@ internal sealed class Handshake
                         _stream.Write(_guardiumClientHostNameBytes);
                         _stream.WriteByte((byte)0);
                         _stream.Flush();
-                        _logger?.LogDebug("Client Host Name: {guardium_clientHostName}", _guardiumClientHostName);
+                        _logger?.LogDebug("Client Host Name: {GuardiumClientHostName}", _guardiumClientHostName);
                         information = HSV2_CLIENT_OS_USER;
                         continue;
 
@@ -1168,7 +1168,7 @@ internal sealed class Handshake
                         _stream.Write(_guardiumClientOSUserBytes);
                         _stream.WriteByte((byte)0);
                         _stream.Flush();
-                        _logger?.LogDebug("Client OS User: {guardium_clientOSUser}",
+                        _logger?.LogDebug("Client OS User: {GuardiumClientOsUser}",
                             SendClientOsUser ? _guardiumClientOSUser : string.Empty);
                         information = HSV2_PROTOCOL;
                         continue;
@@ -1189,16 +1189,9 @@ internal sealed class Handshake
                         information = pgOptions is null ? HSV2_CLIENT_TYPE : HSV2_OPTIONS;
                         continue;
                     case HSV2_OPTIONS:
-                        if (pgOptions != null)
-                        {
-                            // TODO !!
-                            //var tmpBytes = Encoding.UTF8.GetBytes(pgOptions);
-                            //PGUtil.WriteInt32_I(_sock, (4 + tmpBytes.Length + 1 + 4));
-                            //PGUtil.WriteInt16_H(_sock, information);//2
-                            //_sock.Write(tmpBytes); // tmpBytes.Length
-                            //_sock.WriteByte((byte)0); // 1
-                            //_sock.Flush();
-                        }
+                        // HSV2_OPTIONS carries no payload in this driver: the
+                        // pgOptions value is accepted for nzpy compatibility
+                        // but never sent. Advance to the next handshake step.
                         information = HSV2_CLIENT_TYPE;
                         continue;
                     case HSV2_CLIENT_TYPE:
@@ -1277,7 +1270,7 @@ internal sealed class Handshake
                         await _stream.WriteAsync(guardiumClientOSBytes.AsMemory(), cancellationToken).ConfigureAwait(false);
                         await _stream.WriteAsync(new byte[] { 0 }, cancellationToken).ConfigureAwait(false);
                         await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        _logger?.LogDebug("Client OS: {guardium_clientOS}", _guardiumClientOS);
+                        _logger?.LogDebug("Client OS: {GuardiumClientOs}", _guardiumClientOS);
                         information = HSV2_CLIENT_HOST_NAME;
                         continue;
                     case HSV2_CLIENT_HOST_NAME:
@@ -1287,7 +1280,7 @@ internal sealed class Handshake
                         await _stream.WriteAsync(guardiumClientHostNameBytes.AsMemory(), cancellationToken).ConfigureAwait(false);
                         await _stream.WriteAsync(new byte[] { 0 }, cancellationToken).ConfigureAwait(false);
                         await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        _logger?.LogDebug("Client Host Name: {guardium_clientHostName}", _guardiumClientHostName);
+                        _logger?.LogDebug("Client Host Name: {GuardiumClientHostName}", _guardiumClientHostName);
                         information = HSV2_CLIENT_OS_USER;
                         continue;
                     case HSV2_CLIENT_OS_USER:
@@ -1300,7 +1293,7 @@ internal sealed class Handshake
                         await _stream.WriteAsync(guardiumClientOSUserBytes.AsMemory(), cancellationToken).ConfigureAwait(false);
                         await _stream.WriteAsync(new byte[] { 0 }, cancellationToken).ConfigureAwait(false);
                         await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
-                        _logger?.LogDebug("Client OS User: {guardium_clientOSUser}",
+                        _logger?.LogDebug("Client OS User: {GuardiumClientOsUser}",
                             SendClientOsUser ? _guardiumClientOSUser : string.Empty);
                         information = HSV2_PROTOCOL;
                         continue;

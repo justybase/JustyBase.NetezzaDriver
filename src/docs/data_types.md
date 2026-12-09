@@ -45,6 +45,8 @@ column to `NUMERIC(38,s)`. Use `GetString` for exact wide values, or
 | `TIMESTAMPTZ` | `DateTime` |
 | `UUID` | `string` |
 
+Array-typed columns (`BOOL[]`, `INT2[]`/`INT4[]`/`INT8[]`, `TEXT[]`/`CHAR[]`/`VARCHAR[]`, `NUMERIC[]`, `NAME[]`, `cstring[]`), `int2vector` and `JSON`/`JSONB` are **not decoded element-wise**: they surface as the raw payload text. Cast them server-side (or extract elements in SQL) when you need typed values.
+
 ## NULL handling
 
 A database `NULL` is returned by `GetValue` as `DBNull.Value`. Reading it

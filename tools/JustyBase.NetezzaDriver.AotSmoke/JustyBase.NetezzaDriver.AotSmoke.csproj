@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    NativeAOT / trimming smoke test for the shipped driver.
+    Publishes a small program that exercises the public surface most likely
+    to break under trimming (provider factory, connection-string builder,
+    sync + async readers, GetFieldValue<T>) against the in-process replay
+    server, then runs it. Wired into CI as the `aot-smoke` job; the driver
+    claims IsAotCompatible, so this is the gate that keeps the claim true.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PublishAot>true</PublishAot>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\JustyBase.NetezzaDriver\JustyBase.NetezzaDriver.csproj" />
+    <ProjectReference Include="..\..\src\JustyBase.NetezzaDriver.TestSupport\JustyBase.NetezzaDriver.TestSupport.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -22,6 +22,7 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
     private static readonly string[] PasswordKeys = ["Password", "Pwd"];
     private static readonly string[] HostKeys = ["Host", "Server"];
 
+    /// <summary>Nz connection string builder.</summary>
     public NzConnectionStringBuilder()
     {
         Host = string.Empty;
@@ -51,30 +52,35 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         ConnectionString = NormalizeLegacyBraces(connectionString);
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public string Host
     {
         get => GetString(HostKeys, string.Empty);
         set => this["Host"] = value;
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public string Database
     {
         get => GetString("Database", string.Empty);
         set => this["Database"] = value;
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public string UserName
     {
         get => GetString(UserKeys, string.Empty);
         set => this["User"] = value;
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public string Password
     {
         get => GetString(PasswordKeys, string.Empty);
         set => this["Password"] = value;
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public int Port
     {
         get => GetInt("Port", 5480);
@@ -88,6 +94,7 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         set => this["Timeout"] = value.ToString(CultureInfo.InvariantCulture);
     }
 
+    /// <summary>Gets or sets the logging factory used for driver diagnostics. When null, the driver does not log.</summary>
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public ILoggerFactory? LoggerFactory { get; set; }
@@ -103,24 +110,28 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         set => this["Pooling"] = value.ToString();
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public int MinPoolSize
     {
         get => GetInt("MinPoolSize", 0);
         set => this["MinPoolSize"] = value.ToString(CultureInfo.InvariantCulture);
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public int MaxPoolSize
     {
         get => GetInt("MaxPoolSize", 10);
         set => this["MaxPoolSize"] = value.ToString(CultureInfo.InvariantCulture);
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public int ConnectionIdleTimeout
     {
         get => GetInt("ConnectionIdleTimeout", 30);
         set => this["ConnectionIdleTimeout"] = value.ToString(CultureInfo.InvariantCulture);
     }
 
+    /// <summary>Gets or sets the corresponding value.</summary>
     public int ConnectionLifetime
     {
         get => GetInt("ConnectionLifetime", 0);
@@ -261,8 +272,10 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         set => this["SendClientOsUser"] = value.ToString();
     }
 
+    /// <summary>Initializes a new instance of the ToSafeString class.</summary>
     public string SafeConnectionString => ToSafeString();
 
+    /// <inheritdoc/>
     public override string ToString() => ConnectionString;
 
     /// <summary>Connection string with the password replaced by a fixed mask.</summary>

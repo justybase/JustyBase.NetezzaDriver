@@ -17,6 +17,7 @@ using System.Text;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>ADO.NET connection to an IBM Netezza Performance Server appliance. Speaks the Netezza wire protocol directly; no ODBC or native client library is involved.</summary>
 public sealed partial class NzConnection
 {
 

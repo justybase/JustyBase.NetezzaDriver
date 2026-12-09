@@ -1,36 +1,83 @@
 using System.Data.Common;
+using System.Globalization;
 
 namespace JustyBase.NetezzaDriver;
 
+/// <summary>Catalog information about a sequence.</summary>
+/// <param name="Schema">Schema (database namespace) name, when known.</param>
+/// <param name="Name">Object name.</param>
+/// <param name="Owner">Owner user name, when known.</param>
+/// <param name="ObjId">Catalog object id, when known.</param>
 public sealed record NzSequenceInfo(string Schema, string Name, string? Owner, long? ObjId);
+/// <summary>Catalog information about a database user.</summary>
+/// <param name="Name">Object name.</param>
+/// <param name="ObjId">Catalog object id, when known.</param>
 public sealed record NzUserInfo(string Name, long? ObjId);
+/// <summary>Catalog information about a user group.</summary>
+/// <param name="Name">Object name.</param>
+/// <param name="ObjId">Catalog object id, when known.</param>
 public sealed record NzGroupInfo(string Name, long? ObjId);
+/// <summary>One recent query as recorded in the server query history.</summary>
+/// <param name="SessionId">Server session id.</param>
+/// <param name="Username">Login user name, when known.</param>
+/// <param name="Database">Database name, when known.</param>
+/// <param name="QueryText">Submitted statement text.</param>
+/// <param name="SubmitTime">Submission timestamp text, when known.</param>
+/// <param name="StartTime">Start timestamp text, when known.</param>
+/// <param name="ResultRows">Number of rows the query produced, when recorded.</param>
 public sealed record NzQueryHistoryInfo(
     long? SessionId, string? Username, string? Database, string? QueryText,
     string? SubmitTime, string? StartTime, long? ResultRows);
+/// <summary>Detailed catalog information about a table column.</summary>
+/// <param name="Schema">Schema (database namespace) name, when known.</param>
+/// <param name="Name">Object name.</param>
+/// <param name="Ordinal">Zero-based column ordinal within its table.</param>
+/// <param name="TypeName">Declared type name.</param>
+/// <param name="NotNull">Whether the column is declared NOT NULL.</param>
+/// <param name="DefaultValue">Default expression text, when present.</param>
+/// <param name="Description">Catalog comment/description, when present.</param>
 public sealed record NzDetailedColumnInfo(
     string Schema, string Name, int Ordinal, string TypeName, bool NotNull,
     string? DefaultValue, string? Description);
+/// <summary>Catalog information about a table key (primary/foreign/unique).</summary>
+/// <param name="Name">Object name.</param>
+/// <param name="KeyType">Key kind text.</param>
+/// <param name="TypeChar">Single-character kind code.</param>
+/// <param name="Columns">Ordered column names taking part in the key.</param>
+/// <param name="PkDatabase">Database containing the referenced primary key, when known.</param>
+/// <param name="PkSchema">Schema containing the referenced primary key, when known.</param>
+/// <param name="PkRelation">Referenced relation name, when known.</param>
+/// <param name="PkColumns">Ordered primary-key columns referenced by a foreign key.</param>
+/// <param name="UpdateType">Referential action on UPDATE.</param>
+/// <param name="DeleteType">Referential action on DELETE.</param>
 public sealed record NzTableKeyInfo(
     string Name, string KeyType, char TypeChar, IReadOnlyList<string> Columns,
     string? PkDatabase, string? PkSchema, string? PkRelation,
     IReadOnlyList<string> PkColumns, string UpdateType, string DeleteType);
+/// <summary>Result of one item of a batched DDL reconstruction request.</summary>
+/// <param name="Schema">Schema (database namespace) name, when known.</param>
+/// <param name="Name">Object name.</param>
+/// <param name="Ddl">Reconstructed DDL text, or an empty string when reconstruction failed.</param>
+/// <param name="Error">Reconstruction error message, or null on success.</param>
 public sealed record NzDdlBatchResult(string Schema, string Name, string Ddl, string? Error);
 
 public sealed partial class NzMetadata
 {
+    /// <summary>Get current database asynchronously.</summary>
     public async Task<string?> GetCurrentDatabaseAsync()
     {
         await using var command = _connection.CreateCommand("SELECT current_catalog");
         return (await command.ExecuteScalarAsync().ConfigureAwait(false))?.ToString();
     }
 
+    /// <summary>Get current schema asynchronously.</summary>
     public async Task<string?> GetCurrentSchemaAsync()
     {
         await using var command = _connection.CreateCommand("SELECT current_schema");
         return (await command.ExecuteScalarAsync().ConfigureAwait(false))?.ToString();
     }
 
+    /// <summary>Get sequences asynchronously.</summary>
     public Task<IReadOnlyList<NzSequenceInfo>> GetSequencesAsync(string? schema = null)
     {
         var sql = "SELECT schema, seqname, owner, objid FROM _v_sequence WHERE seqname IS NOT NULL";
@@ -40,14 +87,17 @@ public sealed partial class NzMetadata
             Text(r, 0)!, Text(r, 1)!, Text(r, 2), Number(r, 3)));
     }
 
+    /// <summary>Get users asynchronously.</summary>
     public Task<IReadOnlyList<NzUserInfo>> GetUsersAsync() =>
         ExecuteQueryAsync("SELECT username, objid FROM _v_user ORDER BY username",
             r => new NzUserInfo(Text(r, 0)!, Number(r, 1)));
 
+    /// <summary>Get groups asynchronously.</summary>
     public Task<IReadOnlyList<NzGroupInfo>> GetGroupsAsync() =>
         ExecuteQueryAsync("SELECT groupname, objid FROM _v_group ORDER BY groupname",
             r => new NzGroupInfo(Text(r, 0)!, Number(r, 1)));
 
+    /// <summary>Get query history asynchronously.</summary>
     public async Task<IReadOnlyList<NzQueryHistoryInfo>> GetQueryHistoryAsync(int limit = 100, string? username = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
@@ -66,6 +116,7 @@ public sealed partial class NzMetadata
         }
     }
 
+    /// <summary>Get detailed columns asynchronously.</summary>
     public async Task<IReadOnlyList<NzDetailedColumnInfo>> GetDetailedColumnsAsync(
         string table, string? schema = null)
     {
@@ -75,13 +126,14 @@ public sealed partial class NzMetadata
         if (schema is not null) sql += $" AND schema = {SqlStringLiteral(schema)}";
         sql += " ORDER BY attnum";
         var rows = await ExecuteQueryAsync(sql, r => new NzDetailedColumnInfo(
-            Text(r, 0)!, Text(r, 1)!, Convert.ToInt32(r.GetValue(2)),
+            Text(r, 0)!, Text(r, 1)!, Convert.ToInt32(r.GetValue(2), CultureInfo.InvariantCulture),
             Text(r, 3)!, Boolean(r, 4), Text(r, 5), Text(r, 6))).ConfigureAwait(false);
         if (schema is null && rows.Select(row => row.Schema).Distinct(StringComparer.Ordinal).Skip(1).Any())
             throw new ArgumentException($"Table {table} exists in several schemas; pass schema explicitly");
         return rows;
     }
 
+    /// <summary>Get organize columns asynchronously.</summary>
     public async Task<IReadOnlyList<string>> GetOrganizeColumnsAsync(string table, string? schema = null)
     {
         (schema, table) = NormalizeObjectName(table, schema);
@@ -98,6 +150,7 @@ public sealed partial class NzMetadata
         }
     }
 
+    /// <summary>Get table keys asynchronously.</summary>
     public async Task<IReadOnlyList<NzTableKeyInfo>> GetTableKeysAsync(
         string table, string? schema = null)
     {
@@ -134,6 +187,7 @@ public sealed partial class NzMetadata
         return result.AsReadOnly();
     }
 
+    /// <summary>Get table comment asynchronously.</summary>
     public async Task<string?> GetTableCommentAsync(string table, string? schema = null)
     {
         (schema, table) = NormalizeObjectName(table, schema);
@@ -157,6 +211,7 @@ public sealed partial class NzMetadata
         return null;
     }
 
+    /// <summary>Get table owner asynchronously.</summary>
     public async Task<string?> GetTableOwnerAsync(string table, string? schema = null)
     {
         (schema, table) = NormalizeObjectName(table, schema);
@@ -165,7 +220,7 @@ public sealed partial class NzMetadata
         try
         {
             var owners = await ExecuteQueryAsync(sql, r => Text(r, 0)).ConfigureAwait(false);
-            return owners.FirstOrDefault();
+            return owners.Count > 0 ? owners[0] : null;
         }
         catch (NetezzaException error) when (error.SqlState == "42P01")
         {
