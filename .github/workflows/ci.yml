@@ -74,7 +74,7 @@ jobs:
       - name: ApiCompat against shipped baseline
         if: matrix.os == 'ubuntu-latest'
         env:
-          APICOMPAT_BASELINE_VERSION: "1.12.3"
+          APICOMPAT_BASELINE_VERSION: "1.12.4"
         run: |
           dotnet tool install Microsoft.DotNet.ApiCompat.Tool --tool-path ./.tools/apicompat --version 11.0.101
           curl -fsSL -o baseline.nupkg "https://api.nuget.org/v3-flatcontainer/justybase.netezzadriver/${APICOMPAT_BASELINE_VERSION}/justybase.netezzadriver.${APICOMPAT_BASELINE_VERSION}.nupkg"
