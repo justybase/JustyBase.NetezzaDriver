@@ -73,9 +73,10 @@
 		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
 	</ItemGroup>
 
-	<!-- For .NET 11 -->
-	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
-		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
-	</ItemGroup>
+	<!-- .NET 11 includes Microsoft.Extensions.Logging.Abstractions in the
+	     Microsoft.NETCore.App shared framework. Do not add a PackageReference
+	     for it: NuGet prunes that package to a facade and the net11.0 build
+	     resolves ILogger/ILoggerFactory from the framework. The resulting empty
+	     net11.0 dependency group in the nuspec is expected. -->
 
 </Project>
