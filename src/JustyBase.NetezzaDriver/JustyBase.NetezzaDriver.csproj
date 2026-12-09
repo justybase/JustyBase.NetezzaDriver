@@ -54,7 +54,7 @@
   <!-- BannedApiAnalyzers: BannedSymbols.txt forbids blocking waits
        (Task.Result/Wait, Thread.Sleep) in the shipped driver. -->
   <ItemGroup>
-      <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="4.14.0" PrivateAssets="all" />
+      <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
       <AdditionalFiles Include="BannedSymbols.txt" />
   </ItemGroup>
 
@@ -70,12 +70,12 @@
 
 	<!-- For .NET 10 -->
 	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
 	</ItemGroup>
 
 	<!-- For .NET 11 -->
 	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
-		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
+		<PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.1" />
 	</ItemGroup>
 
 </Project>

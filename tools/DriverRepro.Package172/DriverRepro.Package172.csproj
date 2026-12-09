@@ -7,6 +7,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Intentionally pinned: this project reproduces behaviour with the
+         shipped 1.7.2 package, so it must not track the current version. -->
     <PackageReference Include="JustyBase.NetezzaDriver" Version="1.7.2" />
     <Compile Include="..\DriverRepro.Shared\ScenarioRunner.cs" Link="ScenarioRunner.cs" />
   </ItemGroup>

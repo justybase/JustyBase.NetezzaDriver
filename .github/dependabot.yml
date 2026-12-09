@@ -5,6 +5,7 @@ updates:
       - "/src/JustyBase.NetezzaDriver"
       - "/src/JustyBase.NetezzaDriver.Tests"
       - "/src/JustyBase.NetezzaDriver.Benchmarks"
+      - "/src/examples/JustyBase.NetezzaDriver.Examples.Dapper"
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 5
