@@ -111,6 +111,44 @@ public sealed class NzCommand : DbCommand
 
     private NzConnection _connection;
 
+    private OperationLease? _readerLease;
+
+    internal void ReleaseReaderLease()
+        => Interlocked.Exchange(ref _readerLease, null)?.Dispose();
+
+    private static string DescribeOperation(string operation)
+    {
+        var text = operation.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        return text.Length <= 80 ? text : text[..80] + "...";
+    }
+
+    private void ValidateTransaction()
+    {
+        if (_transaction is null)
+        {
+            return;
+        }
+
+        if (_transaction is not NzTransaction transaction)
+        {
+            throw new InvalidOperationException("Only NzTransaction instances are supported.");
+        }
+
+        if (_connection is null || !ReferenceEquals(transaction.OwningConnection, _connection))
+        {
+            throw new InvalidOperationException(
+                "The command's transaction is associated with a different connection.");
+        }
+
+        transaction.EnsureActive();
+
+        if (!_connection.InTransaction)
+        {
+            throw new InvalidOperationException(
+                "The command's transaction is no longer active on the connection.");
+        }
+    }
+
     private const int DefaultCommandTimeoutSeconds = 60;
     private int _commandTimeout = -1;
 
@@ -215,6 +253,13 @@ public sealed class NzCommand : DbCommand
 
     private NzCommand Execute(string operation, BulkInsertData? bulkData)
     {
+        if (_connection is null)
+        {
+            throw new InvalidOperationException("The command is not associated with a connection.");
+        }
+
+        ValidateTransaction();
+        using var lease = _connection.BeginOperation(DescribeOperation(operation));
         try
         {
             Clear();
@@ -260,6 +305,13 @@ public sealed class NzCommand : DbCommand
         BulkInsertData? bulkData,
         CancellationToken cancellationToken = default)
     {
+        if (_connection is null)
+        {
+            throw new InvalidOperationException("The command is not associated with a connection.");
+        }
+
+        ValidateTransaction();
+        using var lease = _connection.BeginOperation(DescribeOperation(operation));
         try
         {
             Clear();
@@ -346,6 +398,17 @@ public sealed class NzCommand : DbCommand
         get => _connection;
         set
         {
+            if (value is not null and not NzConnection)
+            {
+                throw new InvalidOperationException("The command can only be bound to an NzConnection.");
+            }
+
+            if (_transaction is not null && !ReferenceEquals(_transaction.Connection, value))
+            {
+                throw new InvalidOperationException(
+                    "The command's transaction belongs to a different connection.");
+            }
+
             _connection = (NzConnection)value!;
             _connection?.SetNzCommand(this);
         }
@@ -360,7 +423,24 @@ public sealed class NzCommand : DbCommand
     protected override DbTransaction? DbTransaction
     {
         get => _transaction;
-        set => _transaction = value;
+        set
+        {
+            if (value is not null)
+            {
+                if (value is not NzTransaction transaction)
+                {
+                    throw new InvalidOperationException("Only NzTransaction instances are supported.");
+                }
+
+                if (_connection is not null && !ReferenceEquals(transaction.OwningConnection, _connection))
+                {
+                    throw new InvalidOperationException(
+                        "The transaction is associated with a different connection.");
+                }
+            }
+
+            _transaction = value;
+        }
     }
     /// <inheritdoc/>
     public override bool DesignTimeVisible
@@ -387,7 +467,7 @@ public sealed class NzCommand : DbCommand
     /// <inheritdoc/>
     public override void Cancel()
     {
-        _connection!.CancelQuery();
+        _connection?.CancelQuery();
     }
 
     /// <inheritdoc/>
@@ -398,22 +478,38 @@ public sealed class NzCommand : DbCommand
     /// <inheritdoc/>
     protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
     {
+        if (_connection is null)
+        {
+            throw new InvalidOperationException("The command is not associated with a connection.");
+        }
+
+        RequestedBehavior = behavior;
+        ValidateTransaction();
+        Clear();
+
+        OperationLease? lease = null;
         try
         {
-            RequestedBehavior = behavior;
-            Clear();
             var resolvedSql = ResolveCommandText(CommandText);
+            lease = _connection.BeginOperation(DescribeOperation(CommandText));
             if (!_connection.InTransaction && !_connection.AutoCommit)
             {
                 _connection.Execute(this, "begin");
                 _connection.InTransaction = true;
             }
             _prevReader = _connection.ExecuteReader(this, resolvedSql);
+            _readerLease = lease;
+            lease = null;
+            if (!_prevReader.ShouldContinue)
+            {
+                ReleaseReaderLease();
+            }
             _connection.SetState(ConnectionState.Open);
             return _prevReader;
         }
         catch (Exception ex)
         {
+            lease?.Dispose();
             if (Connection is null)
             {
                 throw new InterfaceException("Command closed", ex);
@@ -430,22 +526,38 @@ public sealed class NzCommand : DbCommand
     protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (_connection is null)
+        {
+            throw new InvalidOperationException("The command is not associated with a connection.");
+        }
+
+        RequestedBehavior = behavior;
+        ValidateTransaction();
+        Clear();
+
+        OperationLease? lease = null;
         try
         {
-            RequestedBehavior = behavior;
-            Clear();
             var resolvedSql = ResolveCommandText(CommandText);
+            lease = _connection.BeginOperation(DescribeOperation(CommandText));
             if (!_connection.InTransaction && !_connection.AutoCommit)
             {
                 await _connection.ExecuteAsync(this, "begin", cancellationToken).ConfigureAwait(false);
                 _connection.InTransaction = true;
             }
             _prevReader = await _connection.ExecuteReaderAsync(this, resolvedSql, cancellationToken).ConfigureAwait(false);
+            _readerLease = lease;
+            lease = null;
+            if (!_prevReader.ShouldContinue)
+            {
+                ReleaseReaderLease();
+            }
             _connection.SetState(ConnectionState.Open);
             return _prevReader;
         }
         catch (Exception ex)
         {
+            lease?.Dispose();
             if (Connection is null)
             {
                 throw new InterfaceException("Command closed", ex);

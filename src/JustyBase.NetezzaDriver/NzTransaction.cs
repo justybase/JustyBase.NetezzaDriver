@@ -20,6 +20,12 @@ public sealed class NzTransaction : DbTransaction
     /// <inheritdoc/>
     public override IsolationLevel IsolationLevel => _isolationLevel;
 
+    internal NzConnection OwningConnection => _connection;
+
+    internal bool IsActive => !_disposed && !_completed;
+
+    internal void EnsureActive() => ThrowIfDisposedOrCompleted();
+
     /// <inheritdoc/>
     protected override DbConnection DbConnection => _connection;
 
@@ -42,6 +48,24 @@ public sealed class NzTransaction : DbTransaction
     }
 
     /// <inheritdoc/>
+    public override async Task CommitAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposedOrCompleted();
+        await _connection.CommitAsync(cancellationToken).ConfigureAwait(false);
+        _connection.AutoCommit = true;
+        _completed = true;
+    }
+
+    /// <inheritdoc/>
+    public override async Task RollbackAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposedOrCompleted();
+        await _connection.RollbackAsync(cancellationToken).ConfigureAwait(false);
+        _connection.AutoCommit = true;
+        _completed = true;
+    }
+
+    /// <inheritdoc/>
     protected override void Dispose(bool disposing)
     {
         if (_disposed || !disposing)
@@ -58,6 +82,23 @@ public sealed class NzTransaction : DbTransaction
         _connection.AutoCommit = true;
         _disposed = true;
         base.Dispose(disposing);
+    }
+
+    /// <inheritdoc/>
+    public override async ValueTask DisposeAsync()
+    {
+        if (!_disposed)
+        {
+            if (!_completed && _connection.State == ConnectionState.Open && _connection.InTransaction)
+            {
+                await _connection.RollbackAsync().ConfigureAwait(false);
+            }
+
+            _connection.AutoCommit = true;
+            _disposed = true;
+        }
+
+        await base.DisposeAsync().ConfigureAwait(false);
     }
 
     private void ThrowIfDisposedOrCompleted()

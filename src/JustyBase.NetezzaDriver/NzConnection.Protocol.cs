@@ -73,6 +73,7 @@ public sealed partial class NzConnection
                     writeBuffer[written] = 0;
                     written += 1;
                 }
+                _commandInFlight = true;
                 _stream.Write(writeBuffer, 0, written);
                 _stream.Flush();
                 if (_logger?.IsEnabled(LogLevel.Debug) == true)
@@ -83,6 +84,7 @@ public sealed partial class NzConnection
                 ReleaseQueryBuffer(writeBuffer, pooledWriteBuffer);
             }
             _state = ConnectionState.Executing;
+            _commandInFlight = true;
         }
         catch (Exception ex) when (IsProtocolTeardownException(ex))
         {
@@ -138,6 +140,7 @@ public sealed partial class NzConnection
                     writeBuffer[written] = 0;
                     written += 1;
                 }
+                _commandInFlight = true;
                 await _stream.WriteAsync(writeBuffer.AsMemory(0, written), cancellationToken).ConfigureAwait(false);
                 await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 if (_logger?.IsEnabled(LogLevel.Debug) == true)
@@ -148,6 +151,7 @@ public sealed partial class NzConnection
                 ReleaseQueryBuffer(writeBuffer, pooledWriteBuffer);
             }
             _state = ConnectionState.Executing;
+            _commandInFlight = true;
         }
         catch (Exception ex) when (IsProtocolTeardownException(ex))
         {
@@ -380,130 +384,66 @@ public sealed partial class NzConnection
         }
     }
 
-    private void HandleTimeout(TimeSpan timeout)
+    internal void MarkCommandTimedOut()
     {
-        double microsToWait = timeout.TotalMicroseconds;
-        bool pollresult = true;
-        while (microsToWait > 0.5)
-        {
-            int toWait;
-            if (microsToWait < int.MaxValue)
-            {
-                toWait = (int)microsToWait;
-                microsToWait = 0;
-            }
-            else
-            {
-                toWait = int.MaxValue;
-                microsToWait -= toWait;
-            }
-            pollresult = _socket.Poll(toWait, SelectMode.SelectRead);
-            if (!pollresult)
-            {
-                break;
-            }
-        }
-        if (!pollresult)
-        {
-            CancelQuery();
-            _error = "Command timeout";
-        }
+        Volatile.Write(ref _error, "Command timeout");
+        _backendException = null;
     }
+
+    internal void LogCancelFailure(Exception error)
+        => _logger?.LogWarning(error, "Cancel request failed after a command timeout.");
 
     /// <summary>
-    /// Starts a wall-clock timer for a synchronous command. The old
-    /// <see cref="HandleTimeout"/> only polled once before reading and treated
-    /// the always-present backend preamble as progress, so a long query could
-    /// block for the whole socket receive timeout. The timer cancels the query
-    /// at the command deadline while the normal read loop drains the response.
+    /// Called when a caller-supplied <see cref="CancellationToken"/> cancels an
+    /// async operation. Sends a cancel request and drains the response up to
+    /// ReadyForQuery so the connection is not left in the middle of a frame.
+    /// The original <see cref="OperationCanceledException"/> is rethrown by the
+    /// caller after this method returns.
     /// </summary>
-    private Timer? StartCommandTimeoutTimer(TimeSpan timeout)
+    internal async Task HandleUserCancellationAsync(NzCommand nzCommand)
     {
-        if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan)
+        if (!_commandInFlight)
         {
-            return null;
+            _error = null;
+            _backendException = null;
+            return;
         }
 
-        var dueMilliseconds = (long)Math.Ceiling(timeout.TotalMilliseconds);
-        dueMilliseconds = Math.Clamp(dueMilliseconds, 1, int.MaxValue);
-        return new Timer(
-            _ =>
-            {
-                try
-                {
-                    CancelQuery();
-                }
-                catch (Exception error)
-                {
-                    _logger?.LogWarning(error, "Cancel request failed after a command timeout.");
-                }
-                finally
-                {
-                    Volatile.Write(ref _error, "Command timeout");
-                    _backendException = null;
-                }
-            },
-            null,
-            (int)dueMilliseconds,
-            Timeout.Infinite);
+        try
+        {
+            await CancelQueryAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            LogCancelFailure(error);
+            _protocolFaulted = true;
+            _commandInFlight = false;
+            return;
+        }
+
+        if (_messageInProgress)
+        {
+            // The token fired while a frame was only partially consumed; the
+            // remaining payload cannot be skipped safely. Reconnect instead of
+            // misinterpreting payload bytes as the next message type.
+            _protocolFaulted = true;
+            _commandInFlight = false;
+            return;
+        }
+
+        if (!await DrainCancelledResponseAsync(nzCommand).ConfigureAwait(false))
+        {
+            _protocolFaulted = true;
+            _commandInFlight = false;
+        }
+
+        _error = null;
+        _backendException = null;
     }
 
-    private CancellationTokenSource? _cachedTimeoutCts;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryGetCommandTimeoutToken(
-        TimeSpan timeout,
-        CancellationToken callerToken,
-        out CancellationToken effectiveToken,
-        out CancellationTokenSource? linkedToDispose,
-        out CancellationTokenSource? timeoutSource)
-    {
-        if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan)
-        {
-            effectiveToken = callerToken;
-            linkedToDispose = null;
-            timeoutSource = null;
-            return false;
-        }
-
-        // Common path: caller token cannot be canceled (default). Reuse a
-        // per-connection CTS via TryReset to avoid allocating a linked CTS
-        // + Timer per command. Sequential use only; concurrent executes on
-        // the same connection are already unsupported (single stream).
-        if (!callerToken.CanBeCanceled)
-        {
-            var cached = _cachedTimeoutCts;
-            if (cached is null)
-            {
-                cached = new CancellationTokenSource();
-                _cachedTimeoutCts = cached;
-            }
-            else if (!cached.TryReset())
-            {
-                // Outstanding registrations (should not happen after prior
-                // operations completed); replace to stay safe.
-                cached.Dispose();
-                cached = new CancellationTokenSource();
-                _cachedTimeoutCts = cached;
-            }
-            cached.CancelAfter(timeout);
-            effectiveToken = cached.Token;
-            linkedToDispose = null;
-            timeoutSource = cached;
-            return true;
-        }
-
-        var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
-        linkedCts.CancelAfter(timeout);
-        effectiveToken = linkedCts.Token;
-        linkedToDispose = linkedCts;
-        timeoutSource = linkedCts;
-        return true;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsCommandTimeout(CancellationTokenSource? timeoutSource, CancellationToken callerToken)
-        => timeoutSource is not null && timeoutSource.IsCancellationRequested && !callerToken.IsCancellationRequested;
+    /// <summary>Drains the response after a command-deadline timer already sent the cancel request.</summary>
+    internal Task HandleReaderTimeoutAsync(NzCommand nzCommand)
+        => HandleCommandTimeoutAsync(nzCommand, cancelAlreadyRequested: true);
 
 
     /// <summary>Executes <paramref name="query"/> with <paramref name="nzCommand"/> setup and returns whether a result was produced.</summary>
@@ -512,47 +452,80 @@ public sealed partial class NzConnection
         PreExecution(nzCommand, query);
         _nextRelatedFileStream = null!;
 
-        using var timeoutTimer = StartCommandTimeoutTimer(nzCommand.EffectiveCommandTimeout);
-        while (DoNextStep(nzCommand)) ;
-        timeoutTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        using var timeoutScope = new CommandTimeoutScope(
+            this,
+            nzCommand.EffectiveCommandTimeout,
+            useCancellationToken: false,
+            callerToken: CancellationToken.None);
+        try
+        {
+            while (DoNextStep(nzCommand)) ;
+        }
+        catch (NetezzaException) when (timeoutScope.TimedOut)
+        {
+            throw new NetezzaException("Command timeout");
+        }
 
-        var response = true;
+        timeoutScope.Stop();
+        if (timeoutScope.TimedOut)
+        {
+            throw new NetezzaException("Command timeout");
+        }
 
         if (_error != null)
         {
             throw CreateCurrentException();
         }
 
-        return response;
+        return true;
     }
 
     /// <summary>Executes <paramref name="query"/> asynchronously and returns whether a result was produced.</summary>
     public async Task<bool> ExecuteAsync(NzCommand nzCommand, string query, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        TryGetCommandTimeoutToken(nzCommand.EffectiveCommandTimeout, cancellationToken, out var effectiveCancellationToken, out var linkedCts, out var timeoutSource);
-        using (linkedCts)
+        try
         {
-            try
+            await PreExecutionAsync(nzCommand, query, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await HandleUserCancellationAsync(nzCommand).ConfigureAwait(false);
+            throw;
+        }
+
+        _nextRelatedFileStream = null!;
+
+        using var timeoutScope = new CommandTimeoutScope(
+            this,
+            nzCommand.EffectiveCommandTimeout,
+            useCancellationToken: true,
+            callerToken: cancellationToken);
+        try
+        {
+            while (await DoNextStepAsync(nzCommand, timeoutScope.Token).ConfigureAwait(false)) ;
+            timeoutScope.Stop();
+
+            if (_error != null)
             {
-                await PreExecutionAsync(nzCommand, query, effectiveCancellationToken).ConfigureAwait(false);
-                _nextRelatedFileStream = null!;
-
-                while (await DoNextStepAsync(nzCommand, effectiveCancellationToken).ConfigureAwait(false)) ;
-                var response = true;
-
-                if (_error != null)
-                {
-                    throw CreateCurrentException();
-                }
-
-                return response;
+                throw CreateCurrentException();
             }
-            catch (OperationCanceledException) when (IsCommandTimeout(timeoutSource, cancellationToken))
-            {
-                await HandleCommandTimeoutAsync(nzCommand).ConfigureAwait(false);
-                throw new NetezzaException("Command timeout");
-            }
+
+            return true;
+        }
+        catch (OperationCanceledException) when (timeoutScope?.TimedOut == true && !cancellationToken.IsCancellationRequested)
+        {
+            await HandleCommandTimeoutAsync(nzCommand, cancelAlreadyRequested: true).ConfigureAwait(false);
+            throw new NetezzaException("Command timeout");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await HandleUserCancellationAsync(nzCommand).ConfigureAwait(false);
+            throw;
+        }
+        catch (NetezzaException) when (timeoutScope?.TimedOut == true)
+        {
+            throw new NetezzaException("Command timeout");
         }
     }
 
@@ -561,16 +534,29 @@ public sealed partial class NzConnection
     /// for the cancel request (usually ErrorResponse + ReadyForQuery). Without
     /// the drain, the next command mistakes those frames for its own response.
     /// </summary>
-    private async Task HandleCommandTimeoutAsync(NzCommand nzCommand)
+    private async Task HandleCommandTimeoutAsync(NzCommand nzCommand, bool cancelAlreadyRequested)
     {
-        try
+        if (!cancelAlreadyRequested)
         {
-            CancelQuery();
+            try
+            {
+                await CancelQueryAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception cancelError)
+            {
+                LogCancelFailure(cancelError);
+                _protocolFaulted = true;
+                _commandInFlight = false;
+                _error = "Command timeout";
+                _backendException = null;
+                return;
+            }
         }
-        catch (Exception cancelError)
+
+        if (_messageInProgress)
         {
-            _logger?.LogWarning(cancelError, "Cancel request failed after a command timeout.");
             _protocolFaulted = true;
+            _commandInFlight = false;
             _error = "Command timeout";
             _backendException = null;
             return;
@@ -579,7 +565,9 @@ public sealed partial class NzConnection
         if (!await DrainCancelledResponseAsync(nzCommand).ConfigureAwait(false))
         {
             _protocolFaulted = true;
+            _commandInFlight = false;
         }
+
         _error = "Command timeout";
         _backendException = null;
     }
@@ -632,40 +620,101 @@ public sealed partial class NzConnection
     public NzDataReader ExecuteReader(NzCommand nzCommand, string query)
     {
         PreExecution(nzCommand, query);
-        HandleTimeout(nzCommand.EffectiveCommandTimeout);
         _nextRelatedFileStream = null!;
-        var rdr = new NzDataReader(nzCommand);
-        if (_error != null)
+
+        var timeoutScope = new CommandTimeoutScope(
+            this,
+            nzCommand.EffectiveCommandTimeout,
+            useCancellationToken: false,
+            callerToken: CancellationToken.None);
+        try
         {
-            throw CreateCurrentException();
+            var rdr = new NzDataReader(nzCommand);
+            rdr.AttachTimeoutScope(timeoutScope);
+            timeoutScope = null!;
+
+            if (rdr.TimedOut)
+            {
+                rdr.Dispose();
+                throw new NetezzaException("Command timeout");
+            }
+
+            if (_error != null)
+            {
+                rdr.Dispose();
+                throw CreateCurrentException();
+            }
+
+            return rdr;
         }
-        return rdr;
+        catch (NetezzaException) when (timeoutScope is not null && timeoutScope.TimedOut)
+        {
+            throw new NetezzaException("Command timeout");
+        }
+        finally
+        {
+            timeoutScope?.Dispose();
+        }
     }
 
     /// <summary>Executes <paramref name="query"/> asynchronously and returns a streaming reader over its result set.</summary>
     public async Task<NzDataReader> ExecuteReaderAsync(NzCommand nzCommand, string query, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        TryGetCommandTimeoutToken(nzCommand.EffectiveCommandTimeout, cancellationToken, out var effectiveCancellationToken, out var linkedCts, out var timeoutSource);
-        using (linkedCts)
+        try
         {
-            try
-            {
-                await PreExecutionAsync(nzCommand, query, effectiveCancellationToken).ConfigureAwait(false);
-                _nextRelatedFileStream = null!;
-                var rdr = await NzDataReader.CreateAsync(nzCommand, effectiveCancellationToken).ConfigureAwait(false);
-                if (_error != null)
-                {
-                    throw CreateCurrentException();
-                }
+            await PreExecutionAsync(nzCommand, query, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await HandleUserCancellationAsync(nzCommand).ConfigureAwait(false);
+            throw;
+        }
 
-                return rdr;
-            }
-            catch (OperationCanceledException) when (IsCommandTimeout(timeoutSource, cancellationToken))
+        _nextRelatedFileStream = null!;
+
+        var timeoutScope = new CommandTimeoutScope(
+            this,
+            nzCommand.EffectiveCommandTimeout,
+            useCancellationToken: true,
+            callerToken: cancellationToken);
+        try
+        {
+            var rdr = await NzDataReader.CreateAsync(nzCommand, timeoutScope.Token).ConfigureAwait(false);
+            rdr.AttachTimeoutScope(timeoutScope);
+            timeoutScope = null!;
+
+            if (rdr.TimedOut)
             {
-                await HandleCommandTimeoutAsync(nzCommand).ConfigureAwait(false);
+                await rdr.DisposeAsync().ConfigureAwait(false);
                 throw new NetezzaException("Command timeout");
             }
+
+            if (_error != null)
+            {
+                await rdr.DisposeAsync().ConfigureAwait(false);
+                throw CreateCurrentException();
+            }
+
+            return rdr;
+        }
+        catch (OperationCanceledException) when (timeoutScope?.TimedOut == true && !cancellationToken.IsCancellationRequested)
+        {
+            await HandleCommandTimeoutAsync(nzCommand, cancelAlreadyRequested: true).ConfigureAwait(false);
+            throw new NetezzaException("Command timeout");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await HandleUserCancellationAsync(nzCommand).ConfigureAwait(false);
+            throw;
+        }
+        catch (NetezzaException) when (timeoutScope?.TimedOut == true)
+        {
+            throw new NetezzaException("Command timeout");
+        }
+        finally
+        {
+            timeoutScope?.Dispose();
         }
     }
 
@@ -889,6 +938,7 @@ public sealed partial class NzConnection
             ThrowIfProtocolReadUnavailable();
             _lastResponse = _readBuffer!.ReadByteOrEof();
             _shouldReadByte = false;
+            _messageInProgress = true;
         }
         catch (Exception ex) when (IsProtocolTeardownException(ex))
         {
@@ -1187,6 +1237,7 @@ public sealed partial class NzConnection
             ThrowIfProtocolReadUnavailable();
             _lastResponse = await ReadByteAsync(cancellationToken).ConfigureAwait(false);
             _shouldReadByte = false;
+            _messageInProgress = true;
         }
         catch (Exception ex) when (IsProtocolTeardownException(ex))
         {
@@ -1194,5 +1245,6 @@ public sealed partial class NzConnection
         }
     }
     private bool _shouldReadByte = true;
+    private volatile bool _messageInProgress;
 
 }

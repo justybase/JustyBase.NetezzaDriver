@@ -173,10 +173,13 @@ public sealed partial class NzConnection
         }
         else if (_lastResponse == (byte)BackendMessageCode.ReadyForQuery)
         {
+            _commandInFlight = false;
+            _messageInProgress = false;
             return false;
         }
         else if (_lastResponse == (byte)'L')
         {
+            _messageInProgress = false;
             return false;
         }
         else if (_lastResponse == (byte)'0')
@@ -304,6 +307,7 @@ public sealed partial class NzConnection
             nzCommand.AddRow([]);
         }
 
+        _messageInProgress = false;
         return true;
     }
 
@@ -331,10 +335,13 @@ public sealed partial class NzConnection
         }
         else if (_lastResponse == (byte)BackendMessageCode.ReadyForQuery)
         {
+            _commandInFlight = false;
+            _messageInProgress = false;
             return false;
         }
         else if (_lastResponse == (byte)'L')
         {
+            _messageInProgress = false;
             return false;
         }
         else if (_lastResponse == (byte)'0')
@@ -470,6 +477,7 @@ public sealed partial class NzConnection
             nzCommand.AddRow([]);
         }
 
+        _messageInProgress = false;
         return true;
     }
 

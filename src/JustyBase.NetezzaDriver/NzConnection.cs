@@ -55,10 +55,71 @@ public sealed partial class NzConnection : DbConnection
     private readonly ILogger? _logger = null!;
     private readonly bool _tcpKeepAlive = true;
 
-    private BackendKeyDataMessage _backendKeyData = null!;
+    private BackendKeyDataMessage? _backendKeyData;
 
     /// <summary>Gets the server backend process id for this session, or -1 when the server did not supply one (e.g. replay transports).</summary>
     public int Pid => _backendKeyData?.BackendProcessId ?? -1;
+
+    // ADO.NET connections are not thread-safe. The lease covers a command from
+    // the moment it is sent until its reader is closed, so concurrent use fails
+    // with a clear exception instead of interleaving two protocol responses.
+    private readonly object _operationSync = new();
+    private OperationLease? _activeOperation;
+
+    // Serializes cancel requests for this connection only. The old static lock
+    // made a slow cancel on one connection delay cancels on every connection.
+    private readonly SemaphoreSlim _cancelGate = new(1, 1);
+
+    // True between sending a query and reading ReadyForQuery. Cancellation
+    // handlers use it to avoid sending a cancel request for an idle session.
+    private volatile bool _commandInFlight;
+
+    internal bool IsCommandInFlight => _commandInFlight;
+
+    // Identifies the physical session. A cancel request that waited on the
+    // per-connection gate must not hit a session opened after a reconnect.
+    private int _sessionGeneration;
+
+    /// <summary>
+    /// Claims the connection's single operation slot. The returned lease must
+    /// be disposed when the command completes or its reader is closed.
+    /// </summary>
+    internal OperationLease BeginOperation(string description)
+    {
+        lock (_operationSync)
+        {
+            if (_activeOperation is not null)
+            {
+                throw new InvalidOperationException(
+                    $"The connection already has an active operation ({_activeOperation.Description}). " +
+                    "NzConnection does not support concurrent commands on one connection; " +
+                    "close the active reader or wait for the running command to finish.");
+            }
+
+            var lease = new OperationLease(this, description);
+            _activeOperation = lease;
+            return lease;
+        }
+    }
+
+    internal void EndOperation(OperationLease lease)
+    {
+        lock (_operationSync)
+        {
+            if (ReferenceEquals(_activeOperation, lease))
+            {
+                _activeOperation = null;
+            }
+        }
+    }
+
+    private void ClearActiveOperation()
+    {
+        lock (_operationSync)
+        {
+            _activeOperation = null;
+        }
+    }
 
     private string _database = string.Empty;
     private string _user = string.Empty;
@@ -484,14 +545,15 @@ public sealed partial class NzConnection : DbConnection
 
             if (host is not null)
             {
-                var beginConnect = _socket.BeginConnect(host, port, null, null);
-                if (!beginConnect.AsyncWaitHandle.WaitOne(ConnectionTimeoutDuration, true))
+                using var connectCts = new CancellationTokenSource(ConnectionTimeoutDuration);
+                try
                 {
-                    _socket.Close();
+                    _socket.ConnectAsync(host, port, connectCts.Token).AsTask().GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException) when (connectCts.IsCancellationRequested)
+                {
                     throw new NetezzaException("Connection timeout");
                 }
-                _socket.EndConnect(beginConnect);
-                //_socket.Connect(host, port);
             }
 
             _socket.ReceiveTimeout = (int)ConnectionTimeoutDuration.TotalMilliseconds;
@@ -512,9 +574,14 @@ public sealed partial class NzConnection : DbConnection
                 return baseStream;
             }
         }
+        catch (NetezzaException)
+        {
+            _socket?.Close();
+            throw;
+        }
         catch (Exception ex)
         {
-            _socket.Close();
+            _socket?.Close();
             throw new InterfaceException("communication error", ex);
         }
     }
@@ -563,59 +630,105 @@ public sealed partial class NzConnection : DbConnection
         }
         catch (OperationCanceledException)
         {
-            _socket.Close();
+            _socket?.Close();
             throw;
         }
         catch (NetezzaException)
         {
-            _socket.Close();
+            _socket?.Close();
             throw;
         }
         catch (Exception ex)
         {
-            _socket.Close();
+            _socket?.Close();
             throw new InterfaceException("communication error", ex);
         }
     }
 
-#if NET9_0_OR_GREATER
-    private static readonly Lock _cancelLock = new();
-#else
-    private static readonly object _cancelLock = new ();
-#endif
     // Known limitation: the cancel request below is sent over a fresh plaintext
     // socket even for TLS sessions - a dedicated cancel connection cannot reuse
     // the negotiated TLS stream, and the server identifies the session/target
     // query by pid + secret key alone.
     /// <summary>Requests cancellation of the query currently running on this connection, if any.</summary>
     public void CancelQuery()
+        => CancelQueryAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// Asynchronously requests cancellation of the query currently running on
+    /// this connection. No request is sent when the connection is closed or no
+    /// session is established.
+    /// </summary>
+    public async Task CancelQueryAsync(CancellationToken cancellationToken = default)
     {
-        lock (_cancelLock)
+        var backendKey = Volatile.Read(ref _backendKeyData);
+        if (backendKey is null || _stream is null || _state == ConnectionState.Closed)
         {
-            int pid = _backendKeyData.BackendProcessId;
-            int secretKey = _backendKeyData.BackendSecretKey;
-            var socketX = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            //socketX.Connect(_host, _port);
-            var beginConnect = socketX.BeginConnect(_host, _port, null, null);
-            if (!beginConnect.AsyncWaitHandle.WaitOne(ConnectionTimeoutDuration, true))
+            return;
+        }
+
+        var sessionGeneration = Volatile.Read(ref _sessionGeneration);
+
+        // Only cancels for this connection are serialized. A slow cancel on
+        // another connection must not delay this one (the old static lock did).
+        await _cancelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            backendKey = Volatile.Read(ref _backendKeyData);
+            if (backendKey is null || _stream is null || _state == ConnectionState.Closed ||
+                Volatile.Read(ref _sessionGeneration) != sessionGeneration)
             {
-                socketX.Close();
-                throw new NetezzaException("Connection timeout");
+                return;
             }
-            socketX.EndConnect(beginConnect);
 
-            var baseStream = new NetworkStream(socketX, ownsSocket: true);
-            var stream2 = new BufferedStream(baseStream);
+            var host = _host;
+            var port = _port;
+            var connectTimeout = ConnectionTimeoutDuration;
+            if (connectTimeout <= TimeSpan.Zero || connectTimeout > TimeSpan.FromSeconds(5))
+            {
+                connectTimeout = TimeSpan.FromSeconds(5);
+            }
 
-            Canceling.WriteCancelRequest(stream2, pid, secretKey);
-            stream2.Flush();
+            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            connectCts.CancelAfter(connectTimeout);
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            socket.NoDelay = true;
+            try
+            {
+                await socket.ConnectAsync(host, port, connectCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new NetezzaException("Cancel request connection timeout");
+            }
+
+            using var cancelStream = new NetworkStream(socket, ownsSocket: false);
+            Canceling.WriteCancelRequest(
+                cancelStream,
+                backendKey.BackendProcessId,
+                backendKey.BackendSecretKey);
+            await cancelStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+
             // The cancel acknowledgement is best effort: never let a silent
             // backend block the caller for the whole connection timeout.
-            socketX.ReceiveTimeout = ProtocolSyncTimeoutMs;
-            var count = stream2.ReadByte();
-            stream2.Dispose();
-            //Error = "Query canceled";
-            //Status = Core.CONN_CANCELLED;
+            using var ackCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            ackCts.CancelAfter(TimeSpan.FromMilliseconds(ProtocolSyncTimeoutMs));
+            var acknowledgement = new byte[1];
+            try
+            {
+                await cancelStream.ReadAsync(acknowledgement, ackCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Best effort only.
+            }
+            catch (IOException)
+            {
+                // The backend may close the cancel connection immediately.
+            }
+        }
+        finally
+        {
+            _cancelGate.Release();
         }
     }
 
@@ -838,6 +951,7 @@ public sealed partial class NzConnection : DbConnection
     {
         if (this.InTransaction)
         {
+            using var lease = BeginOperation("commit");
             Execute(this._nzCommand, "commit");
             InTransaction = false;
             SetState(ConnectionState.Open);
@@ -849,6 +963,7 @@ public sealed partial class NzConnection : DbConnection
     {
         if (this.InTransaction)
         {
+            using var lease = BeginOperation("commit");
             await ExecuteAsync(this._nzCommand, "commit", cancellationToken).ConfigureAwait(false);
             InTransaction = false;
             SetState(ConnectionState.Open);
@@ -860,6 +975,7 @@ public sealed partial class NzConnection : DbConnection
     {
         if (this.InTransaction)
         {
+            using var lease = BeginOperation("rollback");
             Execute(this._nzCommand, "rollback");
             InTransaction = false;
             SetState(ConnectionState.Open);
@@ -871,6 +987,7 @@ public sealed partial class NzConnection : DbConnection
     {
         if (this.InTransaction)
         {
+            using var lease = BeginOperation("rollback");
             await ExecuteAsync(this._nzCommand, "rollback", cancellationToken).ConfigureAwait(false);
             InTransaction = false;
             SetState(ConnectionState.Open);
@@ -1246,7 +1363,10 @@ public sealed partial class NzConnection : DbConnection
 
         AutoCommit = false;
         _nzCommand ??= (NzCommand)CreateCommand();
-        Execute(this._nzCommand, "begin");
+        using (var lease = BeginOperation("begin transaction"))
+        {
+            Execute(this._nzCommand, "begin");
+        }
         InTransaction = true;
         SetState(ConnectionState.Open);
 
@@ -1279,7 +1399,10 @@ public sealed partial class NzConnection : DbConnection
         }
 
         _nzCommand ??= (NzCommand)CreateCommand();
-        Execute(_nzCommand, $"SET CATALOG {catalogName}");
+        using (var lease = BeginOperation("change database"))
+        {
+            Execute(_nzCommand, $"SET CATALOG {catalogName}");
+        }
         _database = databaseName;
         SetState(ConnectionState.Open);
     }
@@ -1318,6 +1441,10 @@ public sealed partial class NzConnection : DbConnection
     public override void Close()
     {
         Interlocked.Exchange(ref _protocolReadUnavailable, 1);
+        _commandInFlight = false;
+        _messageInProgress = false;
+        Volatile.Write(ref _backendKeyData, null);
+        ClearActiveOperation();
         ReleaseLazyOversize();
         ReleaseScratchBuffers();
         _lazyRowActive = false;
@@ -1335,14 +1462,16 @@ public sealed partial class NzConnection : DbConnection
             ArrayPool<byte>.Shared.Return(_tmp_buffer);
             _tmp_buffer = [];
         }
-        _cachedTimeoutCts?.Dispose();
-        _cachedTimeoutCts = null;
     }
 
     /// <inheritdoc/>
     public override async Task CloseAsync()
     {
         Interlocked.Exchange(ref _protocolReadUnavailable, 1);
+        _commandInFlight = false;
+        _messageInProgress = false;
+        Volatile.Write(ref _backendKeyData, null);
+        ClearActiveOperation();
         ReleaseLazyOversize();
         ReleaseScratchBuffers();
         _lazyRowActive = false;
@@ -1364,8 +1493,6 @@ public sealed partial class NzConnection : DbConnection
             ArrayPool<byte>.Shared.Return(_tmp_buffer);
             _tmp_buffer = [];
         }
-        _cachedTimeoutCts?.Dispose();
-        _cachedTimeoutCts = null;
     }
 
     private NzCommand _nzCommand = null!;
@@ -1486,6 +1613,7 @@ public sealed partial class NzConnection : DbConnection
         };
         Stream? response = handShake.Startup(_database, _securityLevel, _user, _password, null);
         _backendKeyData = handShake.BackendKeyData;
+        Interlocked.Increment(ref _sessionGeneration);
 
         if (response is not null)
         {
@@ -1494,6 +1622,7 @@ public sealed partial class NzConnection : DbConnection
             _readBuffer = new NzReadBuffer(_stream, ReadBufferSize);
             Volatile.Write(ref _protocolReadUnavailable, 0);
             _protocolFaulted = false;
+            _messageInProgress = false;
             _protocolRowNumber = 0;
             _currentProtocolRowNumber = 0;
         }
@@ -1567,6 +1696,7 @@ public sealed partial class NzConnection : DbConnection
         };
         Stream? response = await handShake.StartupAsync(_database, _securityLevel, _user, _password, null, cancellationToken).ConfigureAwait(false);
         _backendKeyData = handShake.BackendKeyData;
+        Interlocked.Increment(ref _sessionGeneration);
 
         if (response is not null)
         {
@@ -1575,6 +1705,7 @@ public sealed partial class NzConnection : DbConnection
             _readBuffer = new NzReadBuffer(_stream, ReadBufferSize);
             Volatile.Write(ref _protocolReadUnavailable, 0);
             _protocolFaulted = false;
+            _messageInProgress = false;
             _protocolRowNumber = 0;
             _currentProtocolRowNumber = 0;
         }

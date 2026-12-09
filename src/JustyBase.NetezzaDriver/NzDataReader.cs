@@ -28,6 +28,26 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     private DataTable? _schemaTable;
     private ReadOnlyCollection<DbColumn>? _columnSchema;
 
+    private CommandTimeoutScope? _timeoutScope;
+
+    internal bool TimedOut => _timeoutScope?.TimedOut == true;
+
+    internal void AttachTimeoutScope(CommandTimeoutScope timeoutScope)
+    {
+        _timeoutScope?.Dispose();
+        _timeoutScope = timeoutScope;
+    }
+
+    private void StopTimeoutScope()
+    {
+        _timeoutScope?.Stop();
+    }
+
+    private void DisposeTimeoutScope()
+    {
+        Interlocked.Exchange(ref _timeoutScope, null)?.Dispose();
+    }
+
     // Encoded-byte cache for repeated chunked GetBytes on the same string value.
     private string? _getBytesCacheSource;
     private byte[]? _getBytesCache;
@@ -100,6 +120,11 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
                 break;
             }
         }
+
+        if (!_opened)
+        {
+            StopTimeoutScope();
+        }
     }
 
 
@@ -119,25 +144,42 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         if (_singleRow && _singleRowFirstRowReturned)
         {
             DrainRemainingDiscardingRows();
+            StopTimeoutScope();
+            _nzCommand.ReleaseReaderLease();
             return false;
         }
 
-        while (_opened = _nzConnection.DoNextStep(_nzCommand))
+        try
         {
-            if (_nzConnection.NewRowReceived())
+            while (_opened = _nzConnection.DoNextStep(_nzCommand))
             {
-                if (_singleRow)
-                    _singleRowFirstRowReturned = true;
-                return true;
+                if (_nzConnection.NewRowReceived())
+                {
+                    if (_singleRow)
+                        _singleRowFirstRowReturned = true;
+                    return true;
+                }
+                if (_nzConnection.NewRowDescriptionReceived())
+                {
+                    CheckIfRowsAreAvailable();
+                    _needsToBeNextResultCalled = true;
+                    return false;
+                }
             }
-            if (_nzConnection.NewRowDescriptionReceived())
+            return false;//final stop!
+        }
+        catch (NetezzaException) when (TimedOut)
+        {
+            throw new NetezzaException("Command timeout");
+        }
+        finally
+        {
+            if (!_opened)
             {
-                CheckIfRowsAreAvailable();
-                _needsToBeNextResultCalled = true;
-                return false;
+                StopTimeoutScope();
+                _nzCommand.ReleaseReaderLease();
             }
         }
-        return false;//final stop!
     }
 
     private void DrainRemainingDiscardingRows()
@@ -194,8 +236,17 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
                 bool? result = TryReadBuffered();
                 if (result.HasValue)
                 {
+                    if (!_opened)
+                    {
+                        StopTimeoutScope();
+                        _nzCommand.ReleaseReaderLease();
+                    }
                     return Task.FromResult(result.Value);
                 }
+            }
+            catch (NetezzaException) when (TimedOut)
+            {
+                return Task.FromException<bool>(new NetezzaException("Command timeout"));
             }
             catch (Exception ex)
             {
@@ -206,7 +257,54 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         // ReadAsyncCore is a plain (non-async) method returning a ValueTask;
         // awaiting its AsTask() already completes synchronously when the
         // underlying work finished synchronously, so no special case is needed.
-        return ReadAsyncCore(cancellationToken).AsTask();
+        return ReadAsyncCoreWithCancellationAsync(cancellationToken);
+    }
+
+    private async Task<bool> ReadAsyncCoreWithCancellationAsync(CancellationToken cancellationToken)
+    {
+        var timeoutToken = _timeoutScope?.Token ?? default;
+        CancellationTokenSource? linkedSource = null;
+        var readToken = cancellationToken;
+        if (timeoutToken.CanBeCanceled)
+        {
+            if (cancellationToken.CanBeCanceled)
+            {
+                linkedSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutToken);
+                readToken = linkedSource.Token;
+            }
+            else
+            {
+                readToken = timeoutToken;
+            }
+        }
+
+        try
+        {
+            return await ReadAsyncCore(readToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (TimedOut && !cancellationToken.IsCancellationRequested)
+        {
+            await _nzConnection.HandleReaderTimeoutAsync(_nzCommand).ConfigureAwait(false);
+            throw new NetezzaException("Command timeout");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            await _nzConnection.HandleUserCancellationAsync(_nzCommand).ConfigureAwait(false);
+            throw;
+        }
+        catch (NetezzaException) when (TimedOut)
+        {
+            throw new NetezzaException("Command timeout");
+        }
+        finally
+        {
+            linkedSource?.Dispose();
+            if (!_opened)
+            {
+                StopTimeoutScope();
+                _nzCommand.ReleaseReaderLease();
+            }
+        }
     }
 
     /// <summary>
@@ -266,12 +364,21 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// <inheritdoc/>
     public override void Close()
     {
-        if (!_disposed && _opened)
+        try
         {
-            base.Close();
-            // Fast drain: skip undecodable row payloads, still process
-            // CommandComplete/ReadyForQuery so the connection stays reusable.
-            DrainRemainingDiscardingRows();
+            if (!_disposed && _opened)
+            {
+                base.Close();
+                // Fast drain: skip undecodable row payloads, still process
+                // CommandComplete/ReadyForQuery so the connection stays reusable.
+                DrainRemainingDiscardingRows();
+            }
+        }
+        finally
+        {
+            _opened = false;
+            DisposeTimeoutScope();
+            _nzCommand.ReleaseReaderLease();
         }
     }
 
@@ -285,14 +392,28 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
                 break;
             }
         }
+
+        if (!_opened)
+        {
+            StopTimeoutScope();
+        }
     }
 
     private async Task CloseAsyncCore(CancellationToken cancellationToken)
     {
-        if (!_disposed && _opened)
+        try
         {
-            base.Close();
-            await DrainRemainingDiscardingRowsAsync(cancellationToken).ConfigureAwait(false);
+            if (!_disposed && _opened)
+            {
+                base.Close();
+                await DrainRemainingDiscardingRowsAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _opened = false;
+            DisposeTimeoutScope();
+            _nzCommand.ReleaseReaderLease();
         }
     }
 

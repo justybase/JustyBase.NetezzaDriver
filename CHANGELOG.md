@@ -10,6 +10,10 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
   behaviour). Set it to `false` to stop disclosing the local operating-system
   account to the appliance; the session then shows an empty
   `_V_SESSION.CLIENT_OS_USERNAME` and everything else behaves identically.
+- `NzConnection.CancelQueryAsync()` for cancellation without blocking the
+  calling thread.
+- `NzTransaction` now overrides `CommitAsync`, `RollbackAsync` and
+  `DisposeAsync`; async callers no longer fall back to synchronous SQL.
 
 ### Changed
 
@@ -18,6 +22,16 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
   Python and Java drivers. Code that compares `CHAR` values against unpadded
   literals should trim explicitly (`GetString(i).TrimEnd(' ')` or `TRIM` in
   SQL).
+- Cancellation is serialized per connection instead of across the whole
+  process, uses `ConnectAsync` for the cancel socket, and no longer faults when
+  called before `Open()`.
+- A caller `CancellationToken` that cancels an async command now sends a cancel
+  request and drains the response up to `ReadyForQuery`, leaving the connection
+  reusable.
+- `CommandTimeout` is enforced by one deadline mechanism for sync and async
+  commands and covers streaming readers for their whole lifetime.
+- Starting a second command while a reader still owns the connection throws a
+  clear `InvalidOperationException` instead of interleaving protocol responses.
 
 ### Documentation
 
@@ -28,6 +42,8 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
 ### Fixed
 
+- `CancelQuery()` before `Open()` no longer dereferences an uninitialized
+  backend key.
 - Wire-protocol and catalog numeric parsing now always uses the invariant
   culture. Values previously parsed under the process culture could be
   misread on comma-decimal locales.
@@ -69,6 +85,10 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
 - `DapperCompatibilityTests` exercise Dapper's typed mapping, anonymous and
   dynamic parameters, `IN` expansion, execute and scalar paths against the
   replay fixture.
+- `CancellationAndConcurrencyTests` cover caller cancellation drain, sync and
+  async command timeouts, the single-operation guard and cancel before open.
+- `TransactionReplayTests` cover `CommitAsync`/`RollbackAsync`/`DisposeAsync`
+  and reject commands bound to completed or foreign transactions.
 
 ## 1.12.3
 
