@@ -2,6 +2,18 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 1.13.1
+
+### Fixed
+
+- Named-pipe `EXTERNAL` loads (`REMOTESOURCE 'dotnet'`) work again. The
+  1.13.0 `LocalDataDir`/reparse-point safety probe ran `FileInfo` on
+  `\\.\pipe\...` device paths; that opens a pipe-instance handle, consumes
+  the server's only listening instance, and makes the real data-file open
+  fail with "All pipe instances are busy" (`Error opening file` during
+  imports). Device paths now bypass the file-system containment and
+  link/reparse checks (they are not file-system entries).
+
 ## 1.13.0
 
 Inspired by the SmartWire pure .NET driver's ADO.NET surface and

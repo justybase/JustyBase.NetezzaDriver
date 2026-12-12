@@ -20,10 +20,21 @@ namespace JustyBase.NetezzaDriver;
 public sealed partial class NzConnection
 {
 
+    // Windows device paths (\\.\...) are not file-system entries: named-pipe
+    // EXTERNAL loads pass \\.\pipe\NAME here and must be handed to FileStream
+    // untouched. Probing them with FileInfo opens a pipe-instance handle and
+    // consumes the server's only listening instance, which then makes the
+    // actual open fail with "All pipe instances are busy".
+    internal static bool IsDevicePath(string path)
+        => path.StartsWith(@"\\.\", StringComparison.Ordinal);
+
     // Resolves an external-table local path and, when LocalDataDir is
     // configured, refuses anything outside it before the file is touched.
     internal string ResolveLocalFilePath(string fileName)
     {
+        if (IsDevicePath(fileName))
+            return fileName;
+
         string full = Path.GetFullPath(fileName);
         if (!string.IsNullOrWhiteSpace(_localDataDir))
         {
@@ -44,6 +55,9 @@ public sealed partial class NzConnection
 
     internal static bool IsLinkOrReparsePoint(string path)
     {
+        if (IsDevicePath(path))
+            return false;
+
         try
         {
             var info = new FileInfo(path);
