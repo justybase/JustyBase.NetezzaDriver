@@ -8,7 +8,7 @@
 	<IsAotCompatible>true</IsAotCompatible>
 	<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 	<Title>ADO.NET driver for IBM Netezza</Title>
-	<Version>1.12.4</Version>
+	<Version>1.13.0</Version>
 	<Description>Pure managed ADO.NET driver for IBM Netezza Performance Server (NPS): synchronous and asynchronous queries, streaming, connection pooling, TLS, catalog metadata, timeouts and structured server diagnostics. No ODBC bridge or native client required.</Description>
 	<PackageProjectUrl>https://github.com/justybase/JustyBase.NetezzaDriver</PackageProjectUrl>
 	<PackageReadmeFile>README.md</PackageReadmeFile>
@@ -16,7 +16,7 @@
 	<RepositoryUrl>https://github.com/justybase/JustyBase.NetezzaDriver</RepositoryUrl>
 	<Authors>Krzysztof Duśko</Authors>
 	<PackageTags>netezza;nps;ado.net;database;sql;driver;dotnet</PackageTags>
-	<PackageReleaseNotes>1.12.4: cancellation is serialized per connection, uses ConnectAsync, adds CancelQueryAsync, and drains the backend response when a caller token cancels; CommandTimeout now uses one deadline for sync/async commands and streaming readers; concurrent commands on one connection fail with a clear error instead of corrupting the protocol; NzTransaction implements CommitAsync/RollbackAsync/DisposeAsync and commands validate their transaction. Also includes verbatim CHAR/NCHAR padding, invariant numeric parsing, SendClientOsUser round-tripping and TIMETZ +00 rendering.</PackageReleaseNotes>
+	<PackageReleaseNotes>1.13.0: DbBatch, NzDataAdapter, DbConnection.GetSchema collections and exact NUMERIC(38) accessors (GetSqlDecimal/GetBigInteger); invariant, fraction-preserving parameter rendering with strict connection-string validation; CLIENT_VERSION 12.0.5.0 with automatic JSON decoding and a Latin9 option; cancelled/timed-out statements and server errors carry synthesised SQLSTATEs. Transactions track the aborted state (25P02/40000/08007) and always report Serializable; transparent Pooling=true sessions with fail-closed dirty-session rejection (also in NzConnectionPool), Session.* settings, hardened cancel (connected endpoint, EOF read, no cancel after complete answer), RequireForwardSecrecy with a Linux cipher policy, strict UTF-8 decoding (22021), and safe external-table local files (LocalDataDir, exclusive-create unload, fresh log names). Kerberos authentication (KRB5 sendauth and GSS) with verified mutual authentication. Breaking: Serializable reporting, Pooling=true now pools, unload no longer overwrites existing files, utf8 mode is strict.</PackageReleaseNotes>
 	<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
 	 <!--<PackageLicenseFile>LICENSE</PackageLicenseFile>-->
 	<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>

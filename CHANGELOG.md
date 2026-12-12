@@ -2,6 +2,157 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 1.13.0
+
+Inspired by the SmartWire pure .NET driver's ADO.NET surface and
+session-semantics hardening; phases 1–4 of the resulting roadmap
+(provider completeness, transaction/pool session hygiene, and protocol
+hardening).
+
+### Added
+
+- `DbBatch`/`DbBatchCommand` (`NzBatch`, via `connection.CreateBatch()` or
+  the factory): all commands execute as one combined SQL text in a single
+  round trip, each with its own parameters; after `ExecuteNonQuery`/
+  `ExecuteScalar` each command's `RecordsAffected` holds its own count
+  (-1 when the statement carries none, after an error, and after
+  `ExecuteReader`).
+- `NzDataAdapter` and factory support (`CreateDataAdapter`, plus
+  `CreateBatch`/`CreateBatchCommand` and `CanCreateBatch`/
+  `CanCreateDataAdapter`), and `NzFactory.Register()` to register the
+  singleton under `JustyBase.NetezzaDriver` (idempotent).
+- Standard `DbConnection.GetSchema()` collections on top of the system
+  catalog: `MetaDataCollections`, `Restrictions`,
+  `DataSourceInformation`, `Databases`, `Schemas`, `Tables`, `Views`,
+  `Columns`, `Procedures`, `Synonyms`, `Sequences`, and key collections
+  (`PrimaryKeys`, `UniqueKeys`, `ForeignKeys`, `ReferencingKeys`), with
+  documented restrictions. The typed `connection.Meta` API is unchanged.
+- Exact `NUMERIC(38)` reader access: `GetSqlDecimal`,
+  `GetBigInteger`, `GetFieldValue<SqlDecimal>`/`GetFieldValue<BigInteger>`
+  (NULL reads as `SqlDecimal.Null` from `GetSqlDecimal`).
+- `CharVarcharEncoding=latin9` (ISO-8859-15) option; the Latin-1 default
+  is unchanged.
+- `TcpKeepAlive`, `TcpKeepAliveIdle` (60 s), `TcpKeepAliveInterval`
+  (15 s) and `TcpKeepAliveCount` (4) connection options, applied per
+  socket option with OS-default fallback and a warning where the
+  platform refuses a value.
+- Synthesised SQLSTATEs: NPS sends none on the wire, so `NetezzaException.SqlState`
+  now maps known error texts to codes (backend-supplied codes win,
+  message text unchanged), including `57014` for command timeouts.
+- `Prepare()` now validates on the client (empty text, unterminated
+  literal/identifier/dollar-quote/comment, unbindable parameter values,
+  closed connection) and caches the parsed template.
+- **Transparent pooling**: with `Pooling=true`, `NzConnection` pools
+  sessions process-wide (validated with `SELECT 1` on rent, bounded by
+  `MaxPoolSize`/`PoolTimeout`, pruned by idle timeout/lifetime;
+  `NzConnection.ClearPool(...)`/`ClearAllPools()` close idle sessions).
+  Sessions a statement may have changed are closed physically instead of
+  pooled — in the transparent pool and in `NzConnectionPool` alike.
+  `MarkSessionDirty()` forces that close for changes the driver cannot see.
+- `Session.<name>` connection-string settings from the shared allowlist
+  (`time_zone`, `client_application_name`, `query_timeout`, …), applied
+  after login and part of the transparent-pool key; unknown names are
+  rejected at construction.
+- Aborted-transaction tracking: after a failed statement in a transaction,
+  further statements (except `ROLLBACK`) are refused locally with SQLSTATE
+  `25P02`; COMMIT of an aborted transaction sends `ROLLBACK` and throws
+  `40000`, as do a COMMIT answered with the ROLLBACK tag or the
+  "COMMIT ignored" notice; losing the connection during COMMIT throws
+  `08007` (outcome unknown). SQL-text `BEGIN`/`COMMIT`/`ROLLBACK` now
+  track `InTransaction` like the API. `TransactionAborted` exposes the state.
+- `RequireForwardSecrecy` option: refuses non-forward-secret TLS sessions
+  and cleartext fallbacks before authentication. On Linux the driver offers
+  its own cipher-suite list (including the static-RSA suite NPS 7.2 needs)
+  instead of depending on the host OpenSSL configuration. Certificate
+  failures now name the cause (SAN names/addresses, untrusted chain hint,
+  expiry) and are distinguished from no-shared-cipher negotiation failures.
+- Kerberos authentication (sendauth code 2 and GSS code 7) via BCL
+  `NegotiateAuthentication`, adapted from SmartWire's MIT-licensed
+  KerberosAuth: ambient ticket-cache/SSPI credentials by default, explicit
+  principal via `KerberosUsername`/`KerberosPassword`/`KerberosDomain`, and
+  strict mutual authentication with `Kerberos=true` (password fallback and
+  unverified AUTH_OK refused). Kerberos sessions announce the ODBC client
+  type so NPS runs sendauth with a verifiable AP-REP, and
+  `REMOTESOURCE 'jdbc'`/`'dotnet'` is rewritten to `'odbc'` for them.
+  `LastKerberosAuthCode` records the offered code. Host must be the
+  appliance FQDN (an IP literal cannot match the `netezza/<fqdn>` SPN).
+- External-table local-file safety: `LocalDataDir` confines local file I/O,
+  symlinks/reparse points are refused, unload targets are exclusive-create
+  by default (`UnloadOverwrite`/`UnloadTimestamp` to override), load
+  `.nzlog`/`.nzbad`/`.nzstats` files are never overwritten, and a file
+  created by a failed unload is removed again.
+
+### Changed
+
+- **Consumer-visible (breaking):** connection strings are validated
+  strictly — unknown keys, malformed/out-of-range values for known keys
+  (previously `Port=abc` silently became 5480), and conflicting alias
+  values are rejected at construction. Error messages name the key and
+  the allowed shape, never the supplied value. `Timeout=0` still keeps
+  the 15 s default.
+- **Consumer-visible (breaking):** parameter rendering is exact and
+  single-path. `TimeOnly` keeps its fraction, `TimeSpan` keeps sign,
+  days and fraction, `DateTimeOffset` binds only at zero offset (else
+  `NotSupportedException`), `BigInteger`/`SqlDecimal` bind exactly
+  unquoted, enums bind as their underlying number, and unsupported value
+  types now throw `NotSupportedException` instead of being sent as a
+  culture-sensitive `ToString()` string literal. Rendering no longer
+  depends on the thread culture on any path (commands, bulk-copy
+  fallback inserts, catalog literals).
+- **Consumer-visible:** `GetDecimal`/`GetFieldValue<decimal>` on a
+  precision 29–38 `NUMERIC` value throw `NetezzaException` with SQLSTATE
+  `22003` instead of `InvalidCastException` (the exact text remains
+  available via `GetString` or the new exact accessors).
+- The session now announces `SET CLIENT_VERSION = 'Release 12.0.5.0'`
+  (was `11.1.0.0`), so NPS 11.2 releases JSON/JSONB/JSONPATH values to
+  this client; those types decode as UTF-8 when valid, Latin-9 otherwise,
+  independent of `CharVarcharEncoding`.
+- **Consumer-visible (breaking):** transactions always report
+  `IsolationLevel.Serializable` (the level NPS actually runs).
+  `BeginTransaction(IsolationLevel.Serializable)` is now accepted;
+  `ReadCommitted`/`Unspecified` requests map onto it. Previously the
+  driver reported `ReadCommitted` and rejected `Serializable`.
+- **Consumer-visible (breaking):** with `Pooling=true`, `Close()` returns
+  the session to the transparent pool instead of closing it (including
+  when the string came from the parameterless builder, whose shaping
+  default has always been `Pooling=true`). Set `Pooling=false` for a
+  fresh physical session per `Open()`.
+- **Consumer-visible (breaking):** an unload whose target file already
+  exists now fails the statement and leaves the file untouched (previously
+  it was silently overwritten, possibly leaving a stale tail), and load
+  log files are written under a fresh `.2`/`.3` name instead of replacing
+  the previous log. See `UnloadOverwrite`/`UnloadTimestamp`.
+- **Consumer-visible (breaking):** `CharVarcharEncoding=utf8` decoding is
+  strict: invalid UTF‑8 bytes fail with SQLSTATE `22021` (naming the
+  column) instead of decoding with U+FFFD replacements. The connection
+  stays usable; an open transaction is not aborted by the decode failure.
+- Cancel hardening: the cancel socket dials the session's connected
+  endpoint (no second DNS lookup), reads to EOF under one 5 s deadline, is
+  never sent for idle or already-complete answers, and is resent once if
+  the backend has not ended the statement by half the drain deadline.
+  Command timeouts carry SQLSTATE `57014`.
+
+### Documentation
+
+- Kerberos authentication documented in `src/docs/connection_options.md`
+  (options, strictness semantics, FQDN requirement, ODBC announcement and
+  REMOTESOURCE rewriting).
+
+### Tests
+
+- New unit coverage for parameter-literal exactness, strict
+  connection-string validation, Latin-9/JSON decoding, TCP keepalive
+  options, SQLSTATE synthesis, `Prepare()` validation, `DbBatch`
+  (replay-wire), factory registration, `NzDataAdapter`, `GetSchema`
+  restrictions against the replay server, and exact `NUMERIC(38)`
+  accessors (including a crafted wide-text row).
+- New unit coverage for aborted-transaction semantics (25P02/40000/08007
+  via replay fault injection), SQL-text transaction tracking, pool-hygiene
+  statement classification, transparent pool reuse/dirty rejection/timeout,
+  explicit-pool dirty disposal, `Session.*` validation/application, idle
+  cancel suppression, and external-file safety (confinement, exclusive
+  create, timestamped names, failed-unload cleanup).
+
 ## 1.12.4
 
 ### Added
