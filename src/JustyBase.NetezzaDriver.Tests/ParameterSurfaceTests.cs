@@ -101,7 +101,10 @@ public sealed class ParameterSurfaceTests
             "'00000000-0000-0000-0000-000000000001'",
             NzParameter.ValueToSqlLiteral(new Guid("00000000-0000-0000-0000-000000000001")));
         Assert.Equal("3.1400", NzParameter.ValueToSqlLiteral(3.1400m));
-        Assert.Equal("'custom'", NzParameter.ValueToSqlLiteral(new CustomValue()));
+
+        // Unknown types have no SQL literal: binding must fail explicitly
+        // instead of sending a culture-sensitive ToString() as a string.
+        Assert.Throws<NotSupportedException>(() => NzParameter.ValueToSqlLiteral(new CustomValue()));
     }
 
     [Fact]

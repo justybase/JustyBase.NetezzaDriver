@@ -28,11 +28,18 @@ internal static class NzParameterHelper
         public readonly bool HasNamed;
         public readonly bool HasPositional;
 
-        public SqlTemplatePlan(Placeholder[] placeholders, bool hasNamed, bool hasPositional)
+        // Non-null when the scan ran past the end of the text inside a
+        // string literal, quoted identifier, dollar-quoted string or block
+        // comment. Execution still sends such text to the server (which
+        // reports its own syntax error); Prepare() refuses it up front.
+        public readonly string? UnterminatedConstruct;
+
+        public SqlTemplatePlan(Placeholder[] placeholders, bool hasNamed, bool hasPositional, string? unterminatedConstruct = null)
         {
             Placeholders = placeholders;
             HasNamed = hasNamed;
             HasPositional = hasPositional;
+            UnterminatedConstruct = unterminatedConstruct;
         }
     }
 
@@ -62,6 +69,7 @@ internal static class NzParameterHelper
         var placeholders = new List<Placeholder>(8);
         bool hasNamed = false;
         bool hasPositional = false;
+        string? unterminated = null;
         int i = 0;
         int n = sql.Length;
 
@@ -71,6 +79,7 @@ internal static class NzParameterHelper
             if (c == '\'')
             {
                 i++;
+                bool closed = false;
                 while (i < n)
                 {
                     if (sql[i] == '\'')
@@ -80,12 +89,15 @@ internal static class NzParameterHelper
                         else
                         {
                             i++;
+                            closed = true;
                             break;
                         }
                     }
                     else
                         i++;
                 }
+                if (!closed)
+                    unterminated ??= "string literal";
             }
             else if (c == '"')
             {
@@ -94,6 +106,8 @@ internal static class NzParameterHelper
                     i++;
                 if (i < n)
                     i++;
+                else
+                    unterminated ??= "quoted identifier";
             }
             else if (c == '$' && i + 1 < n && (sql[i + 1] == '$' || char.IsLetter(sql[i + 1])))
             {
@@ -105,6 +119,7 @@ internal static class NzParameterHelper
                 {
                     int tagLen = tagEnd - tagStart;
                     i = tagEnd + 1;
+                    bool closedDollarQuote = false;
                     // Scan for $<tag>$ without allocating endTag string.
                     while (i < n)
                     {
@@ -124,6 +139,7 @@ internal static class NzParameterHelper
                             if (sql[i + 1] == '$')
                             {
                                 i += 2;
+                                closedDollarQuote = true;
                                 break;
                             }
                             i++;
@@ -134,11 +150,14 @@ internal static class NzParameterHelper
                                 && sql.AsSpan(i + 1, tagLen).SequenceEqual(sql.AsSpan(tagStart, tagLen)))
                             {
                                 i += tagLen + 2;
+                                closedDollarQuote = true;
                                 break;
                             }
                             i++;
                         }
                     }
+                    if (!closedDollarQuote)
+                        unterminated ??= "dollar-quoted string";
                 }
                 else
                 {
@@ -154,15 +173,19 @@ internal static class NzParameterHelper
             else if (c == '/' && i + 1 < n && sql[i + 1] == '*')
             {
                 i += 2;
+                bool closedComment = false;
                 while (i + 1 < n)
                 {
                     if (sql[i] == '*' && sql[i + 1] == '/')
                     {
                         i += 2;
+                        closedComment = true;
                         break;
                     }
                     i++;
                 }
+                if (!closedComment)
+                    unterminated ??= "block comment";
             }
             else if (c == ':' && i + 1 < n && sql[i + 1] == ':')
             {
@@ -191,7 +214,7 @@ internal static class NzParameterHelper
             }
         }
 
-        return new SqlTemplatePlan(placeholders.ToArray(), hasNamed, hasPositional);
+        return new SqlTemplatePlan(placeholders.ToArray(), hasNamed, hasPositional, unterminated);
     }
 
     internal static string RenderWithPlan(string sql, SqlTemplatePlan plan, NzParameterCollection parameters)

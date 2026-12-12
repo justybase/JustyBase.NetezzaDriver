@@ -6,6 +6,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -58,6 +59,8 @@ internal sealed class Handshake
     //const int AUTH_REQ_CRYPT = 4;
     const int AUTH_REQ_MD5 = 5;
     const int AUTH_REQ_SHA256 = 6;
+    const int AUTH_REQ_GSS = 7;
+    const int AUTH_REQ_GSS_CONTINUE = 8;
 
     //  Client type
     //const short NPS_CLIENT = 0;
@@ -85,6 +88,46 @@ internal sealed class Handshake
     /// nothing about the local account reaches the server on this path either.
     /// </summary>
     public bool SendClientOsUser { get; init; } = true;
+
+    /// <summary>
+    /// When true, TLS sessions without forward secrecy (static RSA key
+    /// exchange) and cleartext fallbacks are refused before authentication.
+    /// </summary>
+    public bool RequireForwardSecrecy { get; init; }
+
+    /// <summary>When true, Kerberos mutual authentication is required: a
+    /// password fallback or an AUTH_OK without a completed Kerberos
+    /// exchange (with AP-REP proof) is refused.</summary>
+    public bool KerberosStrict { get; init; }
+
+    /// <summary>Explicit Kerberos principal for unattended use; null/empty
+    /// uses ambient credentials (ticket cache / logon session).</summary>
+    public string? KerberosUsername { get; init; }
+
+    /// <summary>Password for <see cref="KerberosUsername"/>.</summary>
+    public string? KerberosPassword { get; init; }
+
+    /// <summary>Realm/domain for <see cref="KerberosUsername"/> when the
+    /// user name does not imply it.</summary>
+    public string? KerberosDomain { get; init; }
+
+    /// <summary>The Kerberos auth code the server offered (2 or 7), if any.</summary>
+    public int? LastKerberosAuthCode { get; private set; }
+
+    private bool _krbCompleted;
+    private string _authUser = string.Empty;
+
+    private KerberosAuth.Options KerberosOptions => new()
+    {
+        Username = string.IsNullOrEmpty(KerberosUsername) ? null : KerberosUsername,
+        Password = KerberosPassword,
+        Domain = string.IsNullOrEmpty(KerberosDomain) ? null : KerberosDomain,
+    };
+
+    private bool KerberosExplicitCredential => !string.IsNullOrEmpty(KerberosUsername);
+
+    private string? _certificateError;
+    private bool _certificateCallbackInvoked;
     private int _hsVersion = -1;
     private short _protocol1 = -1;
     private short _protocol2 = -1;
@@ -135,6 +178,7 @@ internal sealed class Handshake
 
     public Stream? Startup(string database, SecurityLevelCode securityLevel, string user, string password, object? pgOptions)
     {
+        _authUser = user;
         // Negotiate the handshake version (connection protocol)
         if (!ConnHandshakeNegotiate(_hsVersion, _protocol2))
         {
@@ -166,6 +210,7 @@ internal sealed class Handshake
 
     public async Task<Stream?> StartupAsync(string database, SecurityLevelCode securityLevel, string user, string password, object? pgOptions, CancellationToken cancellationToken = default)
     {
+        _authUser = user;
         if (!await ConnHandshakeNegotiateAsync(cancellationToken).ConfigureAwait(false))
         {
             _logger?.LogInformation("Handshake negotiation unsuccessful");
@@ -236,12 +281,28 @@ internal sealed class Handshake
         switch (areq)
         {
             case AUTH_REQ_OK:
+                // AUTH_OK without a preceding Kerberos exchange proves
+                // nothing; refuse it when Kerberos was requested.
+                if ((KerberosStrict || KerberosExplicitCredential) && !_krbCompleted)
+                {
+                    throw new NetezzaException(
+                        "server sent AUTH_OK without a Kerberos exchange although Kerberos was " +
+                        "requested; the server is not authenticated, refusing to continue");
+                }
+
                 _logger?.LogInformation("success");
                 return true;
 
             case AUTH_REQ_PASSWORD:
                 {
                     _logger?.LogInformation("Plain password requested");
+                    if (KerberosStrict)
+                    {
+                        throw new NetezzaException(
+                            $"the server offered password authentication (code {areq}) although Kerberos=true " +
+                            "requires Kerberos mutual authentication; refusing the plaintext/password fallback");
+                    }
+
                     byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
                     PGUtil.WriteInt32(_stream, passwordBytes.Length + 1 + 4);
                     _stream.Write(passwordBytes);
@@ -253,6 +314,13 @@ internal sealed class Handshake
             case AUTH_REQ_MD5:
                 {
                     _logger?.LogInformation("Password type is MD5");
+                    if (KerberosStrict)
+                    {
+                        throw new NetezzaException(
+                            $"the server offered password authentication (code {areq}) although Kerberos=true " +
+                            "requires Kerberos mutual authentication; refusing the plaintext/password fallback");
+                    }
+
                     byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
                     byte[] salt = new byte[2];
                     _stream.ReadExactly(salt, 0, 2);
@@ -274,6 +342,13 @@ internal sealed class Handshake
             case AUTH_REQ_SHA256:
                 {
                     _logger?.LogInformation("Password type is SHA-256");
+                    if (KerberosStrict)
+                    {
+                        throw new NetezzaException(
+                            $"the server offered password authentication (code {areq}) although Kerberos=true " +
+                            "requires Kerberos mutual authentication; refusing the plaintext/password fallback");
+                    }
+
                     byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
                     byte[] salt = new byte[2];
                     _stream.ReadExactly(salt, 0, 2);
@@ -293,8 +368,14 @@ internal sealed class Handshake
                 }
 
             case AUTH_REQ_KRB5:
-                throw new NetezzaException(
-                    "Kerberos authentication was requested by the server, but this driver does not support it.");
+                LastKerberosAuthCode = AUTH_REQ_KRB5;
+                DoKrb5Auth(password);
+                return true;
+
+            case AUTH_REQ_GSS:
+                LastKerberosAuthCode = AUTH_REQ_GSS;
+                DoGssApiAuth(password);
+                return true;
 
             default:
                 throw new NetezzaException(
@@ -322,12 +403,28 @@ internal sealed class Handshake
         switch (areq)
         {
             case AUTH_REQ_OK:
+                // AUTH_OK without a preceding Kerberos exchange proves
+                // nothing; refuse it when Kerberos was requested.
+                if ((KerberosStrict || KerberosExplicitCredential) && !_krbCompleted)
+                {
+                    throw new NetezzaException(
+                        "server sent AUTH_OK without a Kerberos exchange although Kerberos was " +
+                        "requested; the server is not authenticated, refusing to continue");
+                }
+
                 _logger?.LogInformation("success");
                 return true;
 
             case AUTH_REQ_PASSWORD:
                 {
                     _logger?.LogInformation("Plain password requested");
+                    if (KerberosStrict)
+                    {
+                        throw new NetezzaException(
+                            $"the server offered password authentication (code {areq}) although Kerberos=true " +
+                            "requires Kerberos mutual authentication; refusing the plaintext/password fallback");
+                    }
+
                     byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
                     await WriteInt32Async(passwordBytes.Length + 1 + 4, cancellationToken).ConfigureAwait(false);
                     await _stream.WriteAsync(passwordBytes.AsMemory(), cancellationToken).ConfigureAwait(false);
@@ -339,6 +436,13 @@ internal sealed class Handshake
             case AUTH_REQ_MD5:
                 {
                     _logger?.LogInformation("Password type is MD5");
+                    if (KerberosStrict)
+                    {
+                        throw new NetezzaException(
+                            $"the server offered password authentication (code {areq}) although Kerberos=true " +
+                            "requires Kerberos mutual authentication; refusing the plaintext/password fallback");
+                    }
+
                     byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
                     byte[] salt = new byte[2];
                     await _stream.ReadExactlyAsync(salt.AsMemory(0, 2), cancellationToken).ConfigureAwait(false);
@@ -358,6 +462,13 @@ internal sealed class Handshake
             case AUTH_REQ_SHA256:
                 {
                     _logger?.LogInformation("Password type is SHA-256");
+                    if (KerberosStrict)
+                    {
+                        throw new NetezzaException(
+                            $"the server offered password authentication (code {areq}) although Kerberos=true " +
+                            "requires Kerberos mutual authentication; refusing the plaintext/password fallback");
+                    }
+
                     byte[] passwordBytes = Encoding.UTF8.GetBytes(password);
                     byte[] salt = new byte[2];
                     await _stream.ReadExactlyAsync(salt.AsMemory(0, 2), cancellationToken).ConfigureAwait(false);
@@ -375,8 +486,14 @@ internal sealed class Handshake
                 }
 
             case AUTH_REQ_KRB5:
-                throw new NetezzaException(
-                    "Kerberos authentication was requested by the server, but this driver does not support it.");
+                LastKerberosAuthCode = AUTH_REQ_KRB5;
+                DoKrb5Auth(password);
+                return true;
+
+            case AUTH_REQ_GSS:
+                LastKerberosAuthCode = AUTH_REQ_GSS;
+                DoGssApiAuth(password);
+                return true;
 
             default:
                 throw new NetezzaException(
@@ -385,6 +502,89 @@ internal sealed class Handshake
     }
 
 
+
+    // The Kerberos exchanges run with synchronous stream I/O even when the
+    // caller opened asynchronously (one-time login cost, and
+    // NegotiateAuthentication itself is synchronous) — the same split the
+    // other drivers use between the login exchange and the query channel.
+    private void DoKrb5Auth(string password)
+    {
+        System.Net.Security.NegotiateAuthentication neg;
+        try
+        {
+            neg = KerberosAuth.BeginGssApi(_host, KerberosOptions);
+        }
+        catch (Exception e)
+        {
+            throw WrapKerberosFailure(e, AUTH_REQ_KRB5, password);
+        }
+
+        try
+        {
+            KerberosAuth.RunSendauth(new KerberosAuth.NegotiateContext(neg), _stream, _host);
+            _krbCompleted = true;
+        }
+        catch (Exception e)
+        {
+            throw WrapKerberosFailure(e, AUTH_REQ_KRB5, password);
+        }
+        finally
+        {
+            neg.Dispose();
+        }
+    }
+
+    private void DoGssApiAuth(string password)
+    {
+        System.Net.Security.NegotiateAuthentication neg;
+        try
+        {
+            neg = KerberosAuth.BeginGssApi(_host, KerberosOptions);
+        }
+        catch (Exception e)
+        {
+            throw WrapKerberosFailure(e, AUTH_REQ_GSS, password);
+        }
+
+        try
+        {
+            KerberosAuth.RunGssExchange(
+                new KerberosAuth.NegotiateContext(neg),
+                _stream,
+                _host,
+                requireMutualAuthentication: KerberosStrict,
+                onCompletedWithoutApRep: () => _logger?.LogWarning(
+                    "GSS auth: the server ended the Kerberos exchange without an AP-REP, so its identity is not verified (set Kerberos=true to refuse such a server)"));
+            _krbCompleted = true;
+        }
+        catch (Exception e)
+        {
+            throw WrapKerberosFailure(e, AUTH_REQ_GSS, password);
+        }
+        finally
+        {
+            neg.Dispose();
+        }
+    }
+
+    // NPS sends the Kerberos codes also for a user name that does not exist.
+    // When the caller supplied a password and did not ask for Kerberos, a
+    // bare Kerberos error alone points the wrong way after a mistyped name:
+    // name both causes, keeping the Kerberos detail attached.
+    private Exception WrapKerberosFailure(Exception ex, int code, string password)
+    {
+        if (!KerberosStrict && !KerberosExplicitCredential && !string.IsNullOrEmpty(password)
+            && ex is NetezzaException)
+        {
+            return new NetezzaException(
+                $"the server asks for Kerberos login for user '{_authUser}' (authentication code {code}). " +
+                "NPS sends this code also when the user name does not exist: check the user name, " +
+                $"or connect with Kerberos (Kerberos=true). Kerberos detail: {ex.Message}",
+                ex);
+        }
+
+        return ex;
+    }
 
     private bool ConnHandshakeNegotiate(int? hsVersion, int? protocol2)
     {
@@ -675,6 +875,16 @@ internal sealed class Handshake
     {
         short information = HSV2_SSL_NEGOTIATE;
         int currSecLevel = (int)securityLevel;
+        if (RequireForwardSecrecy && securityLevel == SecurityLevelCode.OnlyUnsecuredSession)
+        {
+            throw new NetezzaException(
+                "RequireForwardSecrecy needs a TLS session, but an unsecured-only session was requested. " +
+                "The connection was closed before authentication.");
+        }
+
+        if (RequireForwardSecrecy && securityLevel == SecurityLevelCode.PreferredUnsecured)
+            currSecLevel = (int)SecurityLevelCode.PreferredSecuredSession;
+
         bool tlsEstablished = false;
 
         while (information != 0)
@@ -709,7 +919,7 @@ internal sealed class Handshake
                 PGUtil.WriteInt16(_stream, (short)HSV2_SSL_CONNECT); // 12
 
                 var sslStream = new SslStream(_stream, false);
-                sslStream.AuthenticateAsClient(CreateSslClientOptions());
+                AuthenticateTlsClient(sslStream);
                 _stream = sslStream;
                 _stream.Flush();
                 tlsEstablished = true;
@@ -722,6 +932,13 @@ internal sealed class Handshake
                 {
                     throw new NetezzaException(
                         "The server refused a TLS session while SecurityLevelCode.OnlySecuredSession was requested.");
+                }
+
+                if (!tlsEstablished && RequireForwardSecrecy)
+                {
+                    throw new NetezzaException(
+                        "RequireForwardSecrecy needs a TLS session, but the server declined TLS. " +
+                        "The connection was closed before authentication.");
                 }
 
                 if (!tlsEstablished)
@@ -749,6 +966,16 @@ internal sealed class Handshake
     {
         short information = HSV2_SSL_NEGOTIATE;
         int currSecLevel = (int)securityLevel;
+        if (RequireForwardSecrecy && securityLevel == SecurityLevelCode.OnlyUnsecuredSession)
+        {
+            throw new NetezzaException(
+                "RequireForwardSecrecy needs a TLS session, but an unsecured-only session was requested. " +
+                "The connection was closed before authentication.");
+        }
+
+        if (RequireForwardSecrecy && securityLevel == SecurityLevelCode.PreferredUnsecured)
+            currSecLevel = (int)SecurityLevelCode.PreferredSecuredSession;
+
         bool tlsEstablished = false;
 
         while (information != 0)
@@ -779,7 +1006,7 @@ internal sealed class Handshake
                 await WriteInt16Async(HSV2_SSL_CONNECT, cancellationToken).ConfigureAwait(false);
 
                 var sslStream = new SslStream(_stream, false);
-                await sslStream.AuthenticateAsClientAsync(CreateSslClientOptions(), cancellationToken).ConfigureAwait(false);
+                await AuthenticateTlsClientAsync(sslStream, cancellationToken).ConfigureAwait(false);
                 _stream = sslStream;
                 await _stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 tlsEstablished = true;
@@ -792,6 +1019,13 @@ internal sealed class Handshake
                 {
                     throw new NetezzaException(
                         "The server refused a TLS session while SecurityLevelCode.OnlySecuredSession was requested.");
+                }
+
+                if (!tlsEstablished && RequireForwardSecrecy)
+                {
+                    throw new NetezzaException(
+                        "RequireForwardSecrecy needs a TLS session, but the server declined TLS. " +
+                        "The connection was closed before authentication.");
                 }
 
                 if (!tlsEstablished)
@@ -817,7 +1051,7 @@ internal sealed class Handshake
 
     private SslClientAuthenticationOptions CreateSslClientOptions()
     {
-        return new SslClientAuthenticationOptions
+        var options = new SslClientAuthenticationOptions
         {
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
             AllowRenegotiation = false,
@@ -825,6 +1059,147 @@ internal sealed class Handshake
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             RemoteCertificateValidationCallback = UserCertificateValidationCallback,
         };
+
+        // On Linux the offered cipher list otherwise comes from the host
+        // OpenSSL configuration, and a host without a system list (or with
+        // static-RSA suites filtered out) cannot reach NPS 7.2, which
+        // needs TLS_RSA_WITH_AES_256_CBC_SHA256. Offer our own list there:
+        // TLS 1.3 and ECDHE/DHE suites first, then the static RSA suites
+        // NPS 7.2 requires. Windows/macOS keep the OS defaults, whose
+        // policy already includes what NPS needs.
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                options.CipherSuitesPolicy = GetLinuxCipherSuitesPolicy();
+            }
+            catch (Exception ex) when (ex is PlatformNotSupportedException or InvalidOperationException)
+            {
+                _logger?.LogWarning(ex, "TLS cipher suite policy could not be applied; keeping the OS default list.");
+            }
+        }
+
+        return options;
+    }
+
+    private static CipherSuitesPolicy? _linuxCipherSuitesPolicy;
+
+    [SupportedOSPlatform("linux")]
+    private static CipherSuitesPolicy GetLinuxCipherSuitesPolicy()
+        => _linuxCipherSuitesPolicy ??= new CipherSuitesPolicy(
+        [
+            TlsCipherSuite.TLS_AES_256_GCM_SHA384,
+            TlsCipherSuite.TLS_AES_128_GCM_SHA256,
+            TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256,
+            TlsCipherSuite.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+            TlsCipherSuite.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+            TlsCipherSuite.TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
+            TlsCipherSuite.TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256,
+            TlsCipherSuite.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+            TlsCipherSuite.TLS_DHE_RSA_WITH_AES_256_GCM_SHA384,
+            TlsCipherSuite.TLS_DHE_RSA_WITH_AES_128_GCM_SHA256,
+            TlsCipherSuite.TLS_DHE_RSA_WITH_AES_256_CBC_SHA256,
+            TlsCipherSuite.TLS_DHE_RSA_WITH_AES_128_CBC_SHA256,
+            TlsCipherSuite.TLS_RSA_WITH_AES_256_GCM_SHA384,
+            TlsCipherSuite.TLS_RSA_WITH_AES_128_GCM_SHA256,
+            TlsCipherSuite.TLS_RSA_WITH_AES_256_CBC_SHA256,
+            TlsCipherSuite.TLS_RSA_WITH_AES_128_CBC_SHA256,
+        ]);
+
+    private void AuthenticateTlsClient(SslStream sslStream)
+    {
+        try
+        {
+            sslStream.AuthenticateAsClient(CreateSslClientOptions());
+        }
+        catch (AuthenticationException ex)
+        {
+            sslStream.Dispose();
+            throw WrapTlsAuthenticationFailure(ex);
+        }
+        catch
+        {
+            sslStream.Dispose();
+            throw;
+        }
+
+        ValidateForwardSecrecy(sslStream);
+    }
+
+    private async Task AuthenticateTlsClientAsync(SslStream sslStream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await sslStream.AuthenticateAsClientAsync(CreateSslClientOptions(), cancellationToken).ConfigureAwait(false);
+        }
+        catch (AuthenticationException ex)
+        {
+            sslStream.Dispose();
+            throw WrapTlsAuthenticationFailure(ex);
+        }
+        catch
+        {
+            sslStream.Dispose();
+            throw;
+        }
+
+        ValidateForwardSecrecy(sslStream);
+    }
+
+    private NetezzaException WrapTlsAuthenticationFailure(AuthenticationException ex)
+    {
+        if (_certificateError is not null)
+        {
+            return new NetezzaException(
+                $"TLS certificate validation failed: {_certificateError}",
+                ex);
+        }
+
+        if (_certificateCallbackInvoked)
+        {
+            return new NetezzaException(
+                $"TLS certificate validation failed: {ex.Message} Set SslCertFilePath to the appliance CA PEM file if the chain is private.",
+                ex);
+        }
+
+        // The callback never ran: negotiation itself failed (no shared
+        // protocol version or cipher suite), which is a different problem
+        // from a rejected certificate and must not be reported as one.
+        return new NetezzaException(
+            $"TLS handshake failed before certificate validation (no shared protocol version or cipher suite): {ex.Message}",
+            ex);
+    }
+
+    private void ValidateForwardSecrecy(SslStream sslStream)
+    {
+        TlsCipherSuite suite;
+        try
+        {
+            suite = sslStream.NegotiatedCipherSuite;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or PlatformNotSupportedException)
+        {
+            return;
+        }
+
+        // Static RSA key exchange (TLS_RSA_WITH_*) has no forward secrecy:
+        // anyone recording the session and later obtaining the server's RSA
+        // key can decrypt it. TLS 1.3 and ECDHE/DHE suites do.
+        bool hasForwardSecrecy = !suite.ToString().StartsWith("TLS_RSA_WITH_", StringComparison.Ordinal);
+        if (hasForwardSecrecy)
+            return;
+
+        if (RequireForwardSecrecy)
+        {
+            sslStream.Dispose();
+            throw new NetezzaException(
+                $"Refusing TLS session without forward secrecy: negotiated cipher suite {suite} uses static RSA key exchange. " +
+                "The connection was closed before authentication; use an appliance generation or configuration that offers ECDHE/DHE suites.");
+        }
+
+        _logger?.LogWarning(
+            "TLS session negotiated without forward secrecy (cipher suite {CipherSuite}); recorded traffic can be decrypted if the server's RSA key is later obtained. Set RequireForwardSecrecy=true to refuse such sessions.",
+            suite);
     }
 
     private bool UserCertificateValidationCallback(
@@ -833,6 +1208,8 @@ internal sealed class Handshake
         X509Chain? chain,
         SslPolicyErrors sslPolicyErrors)
     {
+        _certificateCallbackInvoked = true;
+
         if (!_rejectUnauthorized)
         {
             _logger?.LogWarning(
@@ -845,6 +1222,7 @@ internal sealed class Handshake
             || (sslPolicyErrors & SslPolicyErrors.RemoteCertificateNotAvailable) != 0)
         {
             _logger?.LogError("TLS peer did not provide a usable server certificate.");
+            _certificateError = "the server did not provide a usable certificate";
             return false;
         }
 
@@ -854,13 +1232,17 @@ internal sealed class Handshake
             _logger?.LogError(
                 "TLS server certificate does not match host '{Host}'.",
                 _host);
+            _certificateError = DescribeCertificateProblem(certificate, sslPolicyErrors);
             return false;
         }
 
         X509Certificate2Collection caCertificates = GetCaCertificates();
         if (caCertificates.Count > 0)
         {
-            return ValidateWithCustomTrust(certificate, caCertificates);
+            bool trusted = ValidateWithCustomTrust(certificate, caCertificates);
+            if (!trusted)
+                _certificateError = DescribeCertificateProblem(certificate, sslPolicyErrors);
+            return trusted;
         }
 
         if ((sslPolicyErrors & SslPolicyErrors.RemoteCertificateChainErrors) != 0)
@@ -875,10 +1257,58 @@ internal sealed class Handshake
                     _logger?.LogError("ValidateServerCertificate {Message}", item.StatusInformation);
                 }
             }
+            _certificateError = DescribeCertificateProblem(certificate, sslPolicyErrors);
             return false;
         }
 
         return true;
+    }
+
+    // Human-readable certificate problem for the exception the caller sees:
+    // SslStream's own failure text does not name the cause. Includes the
+    // SAN DNS/IP names when the mismatch is a name problem, the expiry date
+    // only when the certificate is actually expired, and a pointer at
+    // SslCertFilePath for untrusted chains.
+    private string DescribeCertificateProblem(X509Certificate certificate, SslPolicyErrors sslPolicyErrors)
+    {
+        try
+        {
+            using var cert = certificate as X509Certificate2 ?? new X509Certificate2(certificate);
+            var parts = new List<string>();
+
+            if ((sslPolicyErrors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0)
+            {
+                var san = cert.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault();
+                string dnsNames = san is null ? string.Empty : string.Join(", ", san.EnumerateDnsNames());
+                string ipAddresses = san is null
+                    ? string.Empty
+                    : string.Join(", ", san.EnumerateIPAddresses().Select(static ip => ip.ToString()));
+                parts.Add(
+                    $"host '{_host}' does not match the certificate " +
+                    $"(DNS names: {(dnsNames.Length > 0 ? dnsNames : "<none>")}; IP addresses: {(ipAddresses.Length > 0 ? ipAddresses : "<none>")})");
+            }
+
+            if ((sslPolicyErrors & SslPolicyErrors.RemoteCertificateChainErrors) != 0
+                || _sslCerFilePath is not null)
+            {
+                parts.Add(_sslCerFilePath is null
+                    ? "the certificate chain is not trusted; set SslCertFilePath to the appliance CA PEM file"
+                    : "the certificate chain does not validate against the configured CA PEM (SslCertFilePath)");
+            }
+
+            if (cert.NotAfter < DateTime.Now)
+            {
+                parts.Add($"the certificate expired on {cert.NotAfter:yyyy-MM-dd}");
+            }
+
+            return parts.Count > 0
+                ? string.Join("; ", parts)
+                : "the certificate was rejected by policy";
+        }
+        catch (Exception)
+        {
+            return "the certificate was rejected by policy";
+        }
     }
 
     private bool ValidateWithCustomTrust(

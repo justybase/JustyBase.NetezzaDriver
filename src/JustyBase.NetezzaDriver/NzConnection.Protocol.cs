@@ -31,6 +31,10 @@ public sealed partial class NzConnection
             _lazyRowActive = false;
             _error = null;
             _backendException = null;
+            if (_announcedClientType == ClientTypeId.SqlOdbc && query is not null)
+                query = RemoteSourceRewrite.Rewrite(query) ?? query;
+            if (ApplyTransactionGate(query) is { } gatedQuery)
+                query = gatedQuery;
             nzCommand._recordsAffected = -1;
             nzCommand.NewPreparedStatement = new PreparedStatement();
             nzCommand.NewPreparedStatement.Sql = query;
@@ -102,6 +106,10 @@ public sealed partial class NzConnection
             _lazyRowActive = false;
             _error = null;
             _backendException = null;
+            if (_announcedClientType == ClientTypeId.SqlOdbc && query is not null)
+                query = RemoteSourceRewrite.Rewrite(query) ?? query;
+            if (ApplyTransactionGate(query) is { } gatedQuery)
+                query = gatedQuery;
             nzCommand._recordsAffected = -1;
             nzCommand.NewPreparedStatement = new PreparedStatement();
             nzCommand.NewPreparedStatement.Sql = query;
@@ -233,12 +241,15 @@ public sealed partial class NzConnection
             notice = notice["NOTICE:".Length..];
         }
         notice = notice.Trim().TrimEnd('\x00');
+        if (notice.Contains("COMMIT ignored", StringComparison.OrdinalIgnoreCase))
+            _commitIgnoredNotice = true;
         nzCommand.AddNotice(notice);
         NoticeReceived?.Invoke(this, new NzNoticeEventArgs(notice));
     }
 
     private NetezzaException CreateCurrentException()
     {
+        MarkTransactionAbortedIfNeeded();
         return _backendException ?? new NetezzaException(_error ?? "Netezza backend returned an unspecified error.");
     }
 
@@ -321,7 +332,28 @@ public sealed partial class NzConnection
             LoggerFactory = _loggerFactory,
             BulkInsert = _bulkInsertEnabled,
             SendClientOsUser = _sendClientOsUser,
+            TcpKeepAlive = _tcpKeepAlive,
+            TcpKeepAliveIdle = _tcpKeepAliveIdleSeconds,
+            TcpKeepAliveInterval = _tcpKeepAliveIntervalSeconds,
+            TcpKeepAliveCount = _tcpKeepAliveCount,
+            Pooling = _poolingEnabled,
+            PoolTimeout = _poolTimeoutSeconds,
+            RequireForwardSecrecy = _requireForwardSecrecy,
+            UnloadOverwrite = _unloadOverwrite,
+            UnloadTimestamp = _unloadTimestamp,
+            Kerberos = _kerberosEnabled,
+            KerberosUsername = _kerberosUsername,
+            KerberosDomain = _kerberosDomain,
         };
+
+        if (_kerberosPassword.Length > 0)
+            builder.KerberosPassword = _kerberosPassword;
+
+        if (!string.IsNullOrWhiteSpace(_localDataDir))
+            builder.LocalDataDir = _localDataDir;
+
+        foreach (var (name, value) in _sessionSettings)
+            builder[$"Session.{name}"] = value;
 
         if (_sslMode is { } sslMode)
         {
@@ -577,9 +609,17 @@ public sealed partial class NzConnection
     /// ReadyForQuery. Rows are discarded without decoding. Returns false when
     /// the stream could not be resynchronized (the connection must reconnect).
     /// </summary>
-    private async Task<bool> DrainCancelledResponseAsync(NzCommand nzCommand)
+    private async Task<bool> DrainCancelledResponseAsync(NzCommand nzCommand, bool allowCancelRetry = true)
     {
         using var drainSource = new CancellationTokenSource(ProtocolSyncTimeoutMs);
+        // A cancel can be lost (sent before the statement started on the
+        // backend, or ignored). If the backend has not ended the statement
+        // by half the drain deadline, send the cancel request once more;
+        // the connection is only given up at the full deadline. Decode-error
+        // drains pass allowCancelRetry: false — the statement must run to
+        // its natural end, not be cancelled.
+        if (allowCancelRetry)
+            _ = DrainRetryAsync(drainSource.Token);
         try
         {
             while (true)
@@ -613,6 +653,23 @@ public sealed partial class NzConnection
         {
             _logger?.LogWarning(error, "Malformed response while draining the cancelled command.");
             return false;
+        }
+    }
+
+    private async Task DrainRetryAsync(CancellationToken drainToken)
+    {
+        try
+        {
+            await Task.Delay(ProtocolSyncTimeoutMs / 2, drainToken).ConfigureAwait(false);
+            await CancelQueryAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Drain finished (its token was disposed) before the retry fired.
+        }
+        catch (Exception ex)
+        {
+            LogCancelFailure(ex);
         }
     }
 
@@ -833,9 +890,40 @@ public sealed partial class NzConnection
             }
             return res;
         }
+        catch (NetezzaException ex) when (ex.SqlState == "22021")
+        {
+            // Strict UTF-8 decode failure: drain the rest of the answer
+            // (discarding rows) so the connection stays in sync and usable,
+            // then surface the decode error. The server statement itself
+            // did not fail, so no transaction abort is recorded.
+            DrainAnswerDiscardingRows(nzCommand);
+            throw;
+        }
         catch (Exception ex) when (IsProtocolTeardownException(ex))
         {
             throw CreateConnectionClosedException(ex);
+        }
+    }
+
+    private void DrainAnswerDiscardingRows(NzCommand nzCommand)
+    {
+        try
+        {
+            while (true)
+            {
+                if (_shouldReadByte)
+                {
+                    ReadNextResponseByte();
+                }
+
+                bool more = IntepretReturnedByte(nzCommand, discardRows: true);
+                if (!more || _error is not null)
+                    break;
+            }
+        }
+        catch (Exception)
+        {
+            _protocolFaulted = true;
         }
     }
 
@@ -861,6 +949,12 @@ public sealed partial class NzConnection
                 throw CreateCurrentException();
             }
             return res;
+        }
+        catch (NetezzaException ex) when (ex.SqlState == "22021")
+        {
+            if (!await DrainCancelledResponseAsync(nzCommand, allowCancelRetry: false).ConfigureAwait(false))
+                _protocolFaulted = true;
+            throw;
         }
         catch (Exception ex) when (IsProtocolTeardownException(ex))
         {

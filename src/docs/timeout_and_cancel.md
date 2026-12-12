@@ -9,8 +9,8 @@ deadline for commands.
 | `NzConnection.DefaultCommandTimeout` | Commands created by the connection | `60` s |
 | `NzCommand.CommandTimeout` | One command, in seconds | Inherits the connection default |
 
-`Timeout=0` or an invalid value in the connection string falls back to the
-15-second connect default. A command timeout of `0`, or
+`Timeout=0` keeps the 15-second connect default; an invalid value is rejected
+at construction. A command timeout of `0`, or
 `DefaultCommandTimeout = Timeout.InfiniteTimeSpan`, disables the command
 deadline.
 
@@ -99,6 +99,24 @@ Cancel requests are serialized per connection, so a slow cancel on one
 connection does not delay cancels on other connections. The connection remains
 usable when the cancelled response is drained successfully; if the protocol
 cannot be resynchronised, reconnect before issuing another command.
+
+Cancel hardening details:
+
+- The cancel socket dials the **connected endpoint of the session socket**,
+  not a fresh DNS lookup of the host name.
+- One 5-second deadline covers the dial, the write and reading the cancel
+  socket until the server closes it, so a late cancel cannot leak into the
+  next statement on the session.
+- No cancel is sent for an idle session or after the complete answer has
+  been received (`ReadyForQuery` processed): a cancel arriving after the
+  end of a statement could abort an open transaction on the idle session.
+- While a cancelled response is drained, a lost cancel is sent once more
+  at half the drain deadline; the connection is only given up at the full
+  deadline.
+- A timeout/cancel surfacing through a reader or command carries SQLSTATE
+  `57014` on the sync paths (`NetezzaException.SqlState`); async caller-token
+  cancellation still surfaces as `OperationCanceledException` after the
+  drain, as ADO.NET prescribes.
 
 ## One operation at a time
 

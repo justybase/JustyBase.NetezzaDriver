@@ -5,7 +5,34 @@ using System.Text;
 internal static class NzConnectionHelpers
 {
     internal static readonly Encoding ClientEncoding = Encoding.UTF8;
-    internal const string NZPY_CLIENT_VERSION = "Release 11.1.0.0";
+
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+    /// <summary>
+    /// Decodes a JSON/JSONB/JSONPATH value. NPS 11.2 has no declared encoding
+    /// for these types: a value whose characters all exist in Latin-9 is sent
+    /// in Latin-9, otherwise the whole value is sent in UTF-8, with no marker.
+    /// Valid UTF-8 therefore wins; anything else is Latin-9. (A Latin-9 value
+    /// that is also valid UTF-8 reads as UTF-8 — the bytes cannot distinguish
+    /// the two, and no decoding can.)
+    /// </summary>
+    internal static string DecodeJsonText(ReadOnlySpan<byte> data)
+    {
+        try
+        {
+            return StrictUtf8.GetString(data);
+        }
+        catch (DecoderFallbackException)
+        {
+            return JustyBase.NetezzaDriver.Latin9Encoding.Instance.GetString(data);
+        }
+    }
+
+    // NPS 11.2 releases JSON/JSONB/JSONPATH values only to clients announcing
+    // CLIENT_VERSION Release 11.2 or later; below that it fails the statement
+    // with "Client does not support JSON datatype". 12.0.5.0 is the version
+    // the other pure drivers announce and is accepted by NPS 7.2 as well.
+    internal const string NZPY_CLIENT_VERSION = "Release 12.0.5.0";
 
     //add pooling ? 
     internal static string TextRecv(byte[] data, int offset, int length, Sylvan? sp)

@@ -126,6 +126,13 @@ public sealed class NzConnectionPool : IAsyncDisposable
             template.Remove("Timeout");
         }
 
+        // The template starts from a default builder, whose Pooling=true
+        // would otherwise leak in: physical connections owned by this
+        // explicit pool must never join the transparent pool in
+        // NzConnection, or disposing them would park their sockets in the
+        // transparent pool instead of closing them.
+        template.Remove("Pooling");
+
         return template;
     }
 
@@ -425,6 +432,21 @@ public sealed class NzConnectionPool : IAsyncDisposable
             }
         }
         catch
+        {
+            await DisposeConnectionAsync(connection).ConfigureAwait(false);
+            if (removed)
+                Interlocked.Decrement(ref _totalConnections);
+            ReleaseSemaphoreSafe();
+            return;
+        }
+
+        // Fail-closed session hygiene: a session a statement may have
+        // changed (SET, temp objects, unknown verbs), one left in an
+        // aborted transaction, a faulted session, or one returned while a
+        // statement/reader is still active is closed physically instead of
+        // being handed to the next renter. NPS has no RESET ALL, so a
+        // dirty session cannot be cleaned reliably.
+        if (!connection.IsSessionCleanForPool)
         {
             await DisposeConnectionAsync(connection).ConfigureAwait(false);
             if (removed)

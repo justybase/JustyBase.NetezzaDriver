@@ -20,12 +20,158 @@ namespace JustyBase.NetezzaDriver;
 public sealed partial class NzConnection
 {
 
+    // Resolves an external-table local path and, when LocalDataDir is
+    // configured, refuses anything outside it before the file is touched.
+    internal string ResolveLocalFilePath(string fileName)
+    {
+        string full = Path.GetFullPath(fileName);
+        if (!string.IsNullOrWhiteSpace(_localDataDir))
+        {
+            string root = Path.GetFullPath(_localDataDir);
+            string prefix = root.EndsWith(Path.DirectorySeparatorChar)
+                ? root
+                : root + Path.DirectorySeparatorChar;
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!full.StartsWith(prefix, comparison) && !string.Equals(full, root.TrimEnd(Path.DirectorySeparatorChar), comparison))
+            {
+                throw new NetezzaException(
+                    $"External table file '{fileName}' is outside the configured LocalDataDir '{_localDataDir}'; refusing to open it.");
+            }
+        }
+
+        return full;
+    }
+
+    internal static bool IsLinkOrReparsePoint(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.LinkTarget is not null)
+                return true;
+            return info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (Exception)
+        {
+            // Fail closed: an uninspectable path is treated as unsafe.
+            return true;
+        }
+    }
+
+    // Opens the unload target safely: exclusive-create by default (an
+    // existing file fails the statement untouched), UnloadTimestamp writes
+    // NAME.YYYYMMDD-HHMMSS(.2/.3) instead, UnloadOverwrite truncates after
+    // the link check. Links/reparse points are refused in every mode.
+    // Files created here are remembered in _createdUnloadFile so a failed
+    // unload can remove exactly the file this statement created.
+    internal FileStream OpenUnloadFile(string requestedPath, bool useAsync)
+    {
+        string full = ResolveLocalFilePath(requestedPath);
+        if (IsLinkOrReparsePoint(full))
+        {
+            throw new NetezzaException(
+                $"Refusing to open unload file '{full}': symbolic link or reparse point.");
+        }
+
+        FileStream Create(string path, FileMode mode)
+            => useAsync
+                ? new FileStream(path, mode, FileAccess.Write, FileShare.None, 4096, useAsync: true)
+                : new FileStream(path, mode, FileAccess.Write);
+
+        if (File.Exists(full))
+        {
+            if (_unloadOverwrite)
+            {
+                var existing = Create(full, FileMode.OpenOrCreate);
+                existing.SetLength(0);
+                _createdUnloadFile = null;
+                return existing;
+            }
+
+            if (!_unloadTimestamp)
+            {
+                throw new NetezzaException(
+                    $"Unload file '{full}' already exists and was left untouched. " +
+                    "Set UnloadOverwrite=true to replace it or UnloadTimestamp=true to write a timestamped name.");
+            }
+        }
+
+        string? timestampBase = null;
+        int timestampSuffix = 2;
+        string candidate = full;
+        while (true)
+        {
+            try
+            {
+                var created = Create(candidate, FileMode.CreateNew);
+                _createdUnloadFile = candidate;
+                if (!string.Equals(candidate, full, StringComparison.Ordinal))
+                {
+                    _logger?.LogWarning(
+                        "Unload file '{RequestedPath}' already exists; writing the unload to '{ActualPath}' instead.",
+                        full, candidate);
+                }
+
+                return created;
+            }
+            catch (IOException ex)
+            {
+                if (!File.Exists(candidate))
+                    throw new NetezzaException("Error while opening unload file", ex);
+
+                if (File.Exists(full) && _unloadTimestamp)
+                {
+                    candidate = timestampBase is null
+                        ? (timestampBase = full + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture))
+                        : timestampBase + "." + (timestampSuffix++).ToString(CultureInfo.InvariantCulture);
+                    continue;
+                }
+
+                throw new NetezzaException($"Unload file '{candidate}' already exists and was left untouched.", ex);
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                throw new NetezzaException("Error while opening unload file", ex);
+            }
+        }
+    }
+
+    private string ResolveLoadFilePath(string fileName)
+    {
+        string full = ResolveLocalFilePath(fileName);
+        if (IsLinkOrReparsePoint(full))
+        {
+            throw new NetezzaException(
+                $"Refusing to open external table load file '{full}': symbolic link or reparse point.");
+        }
+
+        return full;
+    }
+
+    internal void CleanupCreatedUnloadFile()
+    {
+        string? path = _createdUnloadFile;
+        _createdUnloadFile = null;
+        if (path is null)
+            return;
+
+        try
+        {
+            if (File.Exists(path) && !IsLinkOrReparsePoint(path))
+                File.Delete(path);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Failed to remove unload file '{UnloadPath}' created by the failed statement.", path);
+        }
+    }
+
     private void InitializeUnloadFileStream(string fileName)
     {
         try
         {
-            _nextRelatedFileStream = new FileStream(fileName, FileMode.OpenOrCreate, FileAccess.Write);
-            _logger?.LogDebug("Successfully opened file: {Filename}", fileName);
+            _nextRelatedFileStream = OpenUnloadFile(fileName, useAsync: false);
+            _logger?.LogDebug("Successfully opened file: {Filename}", _createdUnloadFile ?? fileName);
             byte[] buf = [0, 0, 0, 0];
             WriteSpan(buf);
             Flush();
@@ -56,8 +202,8 @@ public sealed partial class NzConnection
     {
         try
         {
-            _nextRelatedFileStream = new FileStream(fileName, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None, 4096, useAsync: true);
-            _logger?.LogDebug("Successfully opened file: {Filename}", fileName);
+            _nextRelatedFileStream = OpenUnloadFile(fileName, useAsync: true);
+            _logger?.LogDebug("Successfully opened file: {Filename}", _createdUnloadFile ?? fileName);
             byte[] buf = [0, 0, 0, 0];
             await WriteSpanAsync(buf, cancellationToken).ConfigureAwait(false);
             await FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -174,6 +320,7 @@ public sealed partial class NzConnection
         else if (_lastResponse == (byte)BackendMessageCode.ReadyForQuery)
         {
             _commandInFlight = false;
+            _answerComplete = true;
             _messageInProgress = false;
             return false;
         }
@@ -336,6 +483,7 @@ public sealed partial class NzConnection
         else if (_lastResponse == (byte)BackendMessageCode.ReadyForQuery)
         {
             _commandInFlight = false;
+            _answerComplete = true;
             _messageInProgress = false;
             return false;
         }
@@ -521,7 +669,7 @@ public sealed partial class NzConnection
         int effectiveBlockSize = Math.Max(blockSize, 1);
         try
         {
-            using var filehandle = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read, Math.Max(effectiveBlockSize, 4096), useAsync: false);
+            using var filehandle = new FileStream(ResolveLoadFilePath(filename), FileMode.Open, FileAccess.Read, FileShare.Read, Math.Max(effectiveBlockSize, 4096), useAsync: false);
 
             if (_logger?.IsEnabled(LogLevel.Information) == true)
             {
@@ -641,7 +789,7 @@ public sealed partial class NzConnection
         int effectiveBlockSize = Math.Max(blockSize, 1);
         try
         {
-            await using var filehandle = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read, Math.Max(effectiveBlockSize, 4096), useAsync: true);
+            await using var filehandle = new FileStream(ResolveLoadFilePath(filename), FileMode.Open, FileAccess.Read, FileShare.Read, Math.Max(effectiveBlockSize, 4096), useAsync: true);
 
             if (_logger?.IsEnabled(LogLevel.Information) == true)
             {
@@ -726,29 +874,57 @@ public sealed partial class NzConnection
         }
     }
 
+    // Opens a server-supplied log/bad/stats file without ever replacing an
+    // existing file: a taken name gets a fresh ".2"/".3" suffix (with a
+    // warning), links are refused, and with LocalDataDir configured the
+    // file lands inside that directory instead of the server's logDir
+    // (whose default /tmp is outside it and must not fail the load).
+    private FileStream? OpenRelatedLogFile(string logDir, string filename, int logType, bool useAsync, out string fullpath)
+    {
+        string extension = logType switch
+        {
+            1 => ".nzlog",
+            2 => ".nzbad",
+            3 => ".nzstats",
+            _ => string.Empty,
+        };
+
+        string baseDir = !string.IsNullOrWhiteSpace(_localDataDir) ? _localDataDir : logDir;
+        fullpath = Path.GetFullPath(Path.Combine(baseDir, filename) + extension);
+        if (extension.Length == 0)
+            return null;
+
+        _ = ResolveLocalFilePath(fullpath);
+
+        if (IsLinkOrReparsePoint(fullpath))
+        {
+            throw new NetezzaException(
+                $"Refusing to open external table log file '{fullpath}': symbolic link or reparse point.");
+        }
+
+        string candidate = fullpath;
+        int suffix = 2;
+        while (File.Exists(candidate))
+            candidate = fullpath + "." + (suffix++).ToString(CultureInfo.InvariantCulture);
+
+        if (!string.Equals(candidate, fullpath, StringComparison.Ordinal))
+        {
+            _logger?.LogWarning(
+                "External table log file '{RequestedPath}' already exists; writing to '{ActualPath}' instead.",
+                fullpath, candidate);
+        }
+
+        fullpath = candidate;
+        return useAsync
+            ? new FileStream(fullpath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true)
+            : new FileStream(fullpath, FileMode.CreateNew, FileAccess.Write);
+    }
+
     private bool GetFileFromBE(string logDir, string filename, int logType)
     {
         bool status = true;
 
-        // If no explicit -logDir mentioned (defaulted by backend to /tmp)
-        string fullpath = Path.Combine(logDir, filename);
-
-        FileStream? fh = null;
-        if (logType == 1)
-        {
-            fullpath += ".nzlog";
-            fh = new FileStream(fullpath, FileMode.Create, FileAccess.Write);
-        }
-        else if (logType == 2)
-        {
-            fullpath += ".nzbad";
-            fh = new FileStream(fullpath, FileMode.Create, FileAccess.Write);
-        }
-        else if (logType == 3)
-        {
-            fullpath += ".nzstats";
-            fh = new FileStream(fullpath, FileMode.Create, FileAccess.Write);
-        }
+        FileStream? fh = OpenRelatedLogFile(logDir, filename, logType, useAsync: false, out string fullpath);
         if (fh is null)
         {
             throw new InvalidOperationException("External table transfer file was not opened.");
@@ -800,24 +976,8 @@ public sealed partial class NzConnection
     private async Task<bool> GetFileFromBEAsync(string logDir, string filename, int logType, CancellationToken cancellationToken = default)
     {
         bool status = true;
-        string fullpath = Path.Combine(logDir, filename);
 
-        FileStream? fh = null;
-        if (logType == 1)
-        {
-            fullpath += ".nzlog";
-            fh = new FileStream(fullpath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true);
-        }
-        else if (logType == 2)
-        {
-            fullpath += ".nzbad";
-            fh = new FileStream(fullpath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true);
-        }
-        else if (logType == 3)
-        {
-            fullpath += ".nzstats";
-            fh = new FileStream(fullpath, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true);
-        }
+        FileStream? fh = OpenRelatedLogFile(logDir, filename, logType, useAsync: true, out string fullpath);
         if (fh is null)
         {
             throw new InvalidOperationException("External table transfer file was not opened.");
@@ -874,6 +1034,25 @@ public sealed partial class NzConnection
 
 
     private void ReceiveAndWriteDataToExternal(FileStream fh)
+    {
+        try
+        {
+            ReceiveAndWriteDataToExternalCore(fh);
+            _createdUnloadFile = null;
+        }
+        catch
+        {
+            try { fh.Close(); } catch { /* best effort before cleanup */ }
+            CleanupCreatedUnloadFile();
+            throw;
+        }
+        finally
+        {
+            _nextRelatedFileStream = null!;
+        }
+    }
+
+    private void ReceiveAndWriteDataToExternalCore(FileStream fh)
     {
         if (fh is null)
         {
@@ -954,6 +1133,25 @@ public sealed partial class NzConnection
     }
 
     private async Task ReceiveAndWriteDataToExternalAsync(FileStream fh, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await ReceiveAndWriteDataToExternalCoreAsync(fh, cancellationToken).ConfigureAwait(false);
+            _createdUnloadFile = null;
+        }
+        catch
+        {
+            try { await fh.DisposeAsync().ConfigureAwait(false); } catch { /* best effort before cleanup */ }
+            CleanupCreatedUnloadFile();
+            throw;
+        }
+        finally
+        {
+            _nextRelatedFileStream = null!;
+        }
+    }
+
+    private async Task ReceiveAndWriteDataToExternalCoreAsync(FileStream fh, CancellationToken cancellationToken = default)
     {
         if (fh is null)
         {

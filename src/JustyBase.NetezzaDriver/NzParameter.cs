@@ -1,7 +1,9 @@
 using System.Data;
 using System.Data.Common;
+using System.Data.SqlTypes;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Numerics;
 
 namespace JustyBase.NetezzaDriver;
 
@@ -179,6 +181,11 @@ public sealed class NzParameter : DbParameter
             return;
         }
 
+        AppendSqlLiteral(value, ref sb);
+    }
+
+    private static void AppendSqlLiteral(object value, ref ValueStringBuilder sb)
+    {
         switch (value)
         {
             case bool b:
@@ -208,6 +215,17 @@ public sealed class NzParameter : DbParameter
             case ulong ul:
                 AppendFormattable(ref sb, ul);
                 return;
+            case BigInteger bi:
+                AppendFormattable(ref sb, bi);
+                return;
+            case SqlDecimal sd:
+                if (sd.IsNull)
+                    sb.Append("NULL");
+                else
+                    // SqlDecimal's parameterless ToString is culture-invariant
+                    // (the type exposes no IFormatProvider overload on .NET).
+                    sb.Append(sd.ToString());
+                return;
             case string str:
                 AppendStringLiteral(ref sb, str);
                 return;
@@ -231,22 +249,107 @@ public sealed class NzParameter : DbParameter
             case DateTime dt:
                 AppendQuoted(ref sb, dt, "yyyy-MM-dd HH:mm:ss.ffffff");
                 return;
+            case DateTimeOffset dto:
+                // NPS TIMESTAMP has no time zone; silently dropping a non-zero
+                // offset would store a different instant than the caller holds.
+                if (dto.Offset != TimeSpan.Zero)
+                {
+                    throw new NotSupportedException(
+                        "A DateTimeOffset parameter with a non-zero offset cannot be bound to a Netezza TIMESTAMP (which has no time zone). " +
+                        "Bind dto.UtcDateTime instead.");
+                }
+                AppendQuoted(ref sb, dto.UtcDateTime, "yyyy-MM-dd HH:mm:ss.ffffff");
+                return;
             case DateOnly d:
                 AppendQuoted(ref sb, d, "yyyy-MM-dd");
                 return;
             case TimeOnly t:
-                AppendQuoted(ref sb, t, "HH:mm:ss");
+                AppendQuotedTimeOnly(ref sb, t);
                 return;
             case TimeSpan ts:
-                AppendQuoted(ref sb, ts, @"hh\:mm\:ss");
+                AppendQuotedTimeSpan(ref sb, ts);
                 return;
             case Guid g:
                 AppendQuoted(ref sb, g, "D");
                 return;
-            default:
-                AppendStringLiteral(ref sb, value.ToString() ?? string.Empty);
+            case Enum e:
+                AppendEnum(ref sb, e);
                 return;
+            default:
+                throw new NotSupportedException(
+                    $"Parameter value of type '{value.GetType().FullName}' cannot be converted to a SQL literal. " +
+                    "Convert the value explicitly (for example to string, a numeric type or byte[]) before binding it.");
         }
+    }
+
+    private static void AppendEnum(ref ValueStringBuilder sb, Enum value)
+    {
+        // Bind the underlying number, invariant-culture, never the member name
+        // or a culture-sensitive ToString().
+        if (Enum.GetUnderlyingType(value.GetType()) == typeof(ulong))
+            AppendFormattable(ref sb, Convert.ToUInt64(value, CultureInfo.InvariantCulture));
+        else
+            AppendFormattable(ref sb, Convert.ToInt64(value, CultureInfo.InvariantCulture));
+    }
+
+    private static void AppendQuotedTimeOnly(ref ValueStringBuilder sb, TimeOnly value)
+    {
+        sb.Append('\'');
+        AppendFormattable(ref sb, value, "HH:mm:ss");
+        AppendFraction(ref sb, value.Ticks % TimeSpan.TicksPerSecond);
+        sb.Append('\'');
+    }
+
+    private static void AppendQuotedTimeSpan(ref ValueStringBuilder sb, TimeSpan value)
+    {
+        sb.Append('\'');
+        var ts = value;
+        if (ts < TimeSpan.Zero)
+        {
+            sb.Append('-');
+            ts = ts.Duration();
+        }
+
+        if (ts.Days != 0)
+        {
+            AppendFormattable(ref sb, ts.Days);
+            sb.Append('.');
+        }
+
+        // Hours here are the 0-23 component of the remaining duration; the
+        // day component above carries whole days, and the sign fen above
+        // carries negativity, so no information is lost.
+        AppendFormattable(ref sb, ts.Hours, "00");
+        sb.Append(':');
+        AppendFormattable(ref sb, ts.Minutes, "00");
+        sb.Append(':');
+        AppendFormattable(ref sb, ts.Seconds, "00");
+        AppendFraction(ref sb, ts.Ticks % TimeSpan.TicksPerSecond);
+        sb.Append('\'');
+    }
+
+    // Appends ".fffffff" with trailing zeros trimmed; appends nothing when
+    // the fraction is zero, preserving the historical 'hh:mm:ss' shape for
+    // whole-second values.
+    private static void AppendFraction(ref ValueStringBuilder sb, long fractionTicks)
+    {
+        if (fractionTicks == 0)
+            return;
+
+        Span<char> digits = stackalloc char[7];
+        long remaining = fractionTicks;
+        for (int i = 6; i >= 0; i--)
+        {
+            digits[i] = (char)('0' + (int)(remaining % 10));
+            remaining /= 10;
+        }
+
+        int length = 7;
+        while (length > 0 && digits[length - 1] == '0')
+            length--;
+
+        sb.Append('.');
+        sb.Append(digits[..length]);
     }
 
     /// <summary>
@@ -319,45 +422,25 @@ public sealed class NzParameter : DbParameter
         if (value is null || value is DBNull)
             return "NULL";
 
-        return value switch
+        // Single rendering path for command parameters, bulk-copy fallback
+        // inserts and catalog literals: the interpolated-string form this
+        // replaced formatted dates in the thread culture and silently
+        // dropped TimeOnly/TimeSpan fractions, days and signs.
+        var sb = new ValueStringBuilder();
+        try
         {
-            bool b => b ? "TRUE" : "FALSE",
-            int i => i.ToString(CultureInfo.InvariantCulture),
-            long l => l.ToString(CultureInfo.InvariantCulture),
-            short s => s.ToString(CultureInfo.InvariantCulture),
-            byte bt => bt.ToString(CultureInfo.InvariantCulture),
-            sbyte sb => sb.ToString(CultureInfo.InvariantCulture),
-            ushort us => us.ToString(CultureInfo.InvariantCulture),
-            uint ui => ui.ToString(CultureInfo.InvariantCulture),
-            ulong ul => ul.ToString(CultureInfo.InvariantCulture),
-            float f => f.ToString("G", CultureInfo.InvariantCulture),
-            double d => d.ToString("G", CultureInfo.InvariantCulture),
-            decimal m => m.ToString(CultureInfo.InvariantCulture),
-            string s => FormatStringLiteral(s),
-            DateTime dt => $"'{dt:yyyy-MM-dd HH:mm:ss.ffffff}'",
-            DateOnly d => $"'{d:yyyy-MM-dd}'",
-            TimeOnly t => $"'{t:HH:mm:ss}'",
-            TimeSpan ts => $"'{ts:hh\\:mm\\:ss}'",
-            byte[] bytes => FormatByteArray(bytes),
-            Guid g => $"'{g:D}'",
-            char c => FormatStringLiteral(c.ToString()),
-            _ => FormatStringLiteral(value.ToString() ?? string.Empty)
-        };
+            AppendSqlLiteral(value, ref sb);
+            return sb.ToString();
+        }
+        finally
+        {
+            sb.Dispose();
+        }
     }
 
     internal static string FormatStringLiteral(string s)
     {
         return "'" + s.Replace("'", "''") + "'";
-    }
-
-    private static string FormatByteArray(byte[] bytes)
-    {
-        Span<char> initialBuffer = stackalloc char[32];
-        var sb = new ValueStringBuilder(initialBuffer);
-        sb.Append("x'");
-        AppendHex(ref sb, bytes);
-        sb.Append('\'');
-        return sb.ToString();
     }
 
     internal static DbType ValueToDbType(object value)
@@ -384,6 +467,21 @@ public sealed class NzParameter : DbParameter
             byte[] => DbType.Binary,
             Guid => DbType.Guid,
             char => DbType.StringFixedLength,
+            DateTimeOffset => DbType.DateTimeOffset,
+            SqlDecimal => DbType.Decimal,
+            BigInteger => DbType.Object,
+            Enum e => Enum.GetUnderlyingType(e.GetType()) switch
+            {
+                Type t when t == typeof(byte) => DbType.Byte,
+                Type t when t == typeof(sbyte) => DbType.SByte,
+                Type t when t == typeof(short) => DbType.Int16,
+                Type t when t == typeof(ushort) => DbType.UInt16,
+                Type t when t == typeof(int) => DbType.Int32,
+                Type t when t == typeof(uint) => DbType.UInt32,
+                Type t when t == typeof(long) => DbType.Int64,
+                Type t when t == typeof(ulong) => DbType.UInt64,
+                _ => DbType.Object,
+            },
             _ => DbType.Object
         };
     }

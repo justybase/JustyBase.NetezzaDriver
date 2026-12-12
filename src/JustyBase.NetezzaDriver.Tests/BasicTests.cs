@@ -106,7 +106,7 @@ public class BasicTests : IDisposable
     [Fact]
     public void TestConenctionString()
     {
-        string connectionString = $"xyz=123;USERNAME={Config.UserName};PASSWORD={Config.Password};PORT={Config.Port};HOST={Config.Host};DATABASE={Config.DbName};TIMEOUT=5;";
+        string connectionString = $"USERNAME={Config.UserName};PASSWORD={Config.Password};PORT={Config.Port};HOST={Config.Host};DATABASE={Config.DbName};TIMEOUT=5;";
         using var connection = new NzConnection(connectionString);
         connection.Open();
         Assert.True(connection.State == System.Data.ConnectionState.Open, "Connection should be open");
@@ -207,7 +207,7 @@ public class BasicTests : IDisposable
     [Fact]
     public void ValidateAccessByIndexOrName2()
     {
-        string connectionString = $"xyz=123;USERNAME={Config.UserName};PASSWORD={Config.Password};PORT={Config.Port};HOST={Config.Host};DATABASE={Config.DbName};TIMEOUT=5;";
+        string connectionString = $"USERNAME={Config.UserName};PASSWORD={Config.Password};PORT={Config.Port};HOST={Config.Host};DATABASE={Config.DbName};TIMEOUT=5;";
         using var connection = new NzConnection(connectionString);
         connection.Open();
         connection.CommandTimeout = TimeSpan.FromSeconds(0);

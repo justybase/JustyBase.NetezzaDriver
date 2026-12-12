@@ -174,6 +174,12 @@ public sealed class NzCommand : DbCommand
 
     internal int _recordsAffected = -1;
 
+    // Command-complete tags in arrival order for the current execution
+    // (null count for tags that carry no affected-row count, such as
+    // SELECT or DDL). DbBatch uses this to attribute per-command
+    // RecordsAffected values after a combined multi-statement execution.
+    internal readonly List<(string Tag, int? Count)> _executedTags = [];
+
     internal string GetName(int fieldNum)
     {
         if (NewPreparedStatement is null)
@@ -461,6 +467,7 @@ public sealed class NzCommand : DbCommand
         _prevReader = null!;
         NewPreparedStatement = null;
         _recordsAffected = -1;
+        _executedTags.Clear();
         _notices.Clear();
     }
 
@@ -629,9 +636,53 @@ public sealed class NzCommand : DbCommand
         }
     }
 
-    /// <inheritdoc/>
+    /// <summary>
+    /// Validates the command text and parameters on the client and caches the
+    /// parsed parameter template for later executions. Netezza has no
+    /// server-side prepare on this protocol (parameters bind as SQL literals),
+    /// so this performs all client-side work up front: it refuses an empty
+    /// text, an unterminated string literal / quoted identifier /
+    /// dollar-quoted string / block comment, a parameter value that has no
+    /// SQL literal, and a missing or closed connection.
+    /// </summary>
     public override void Prepare()
     {
-        // no-op: server-side prepared statements are not exposed via ADO.NET parameters
+        var sql = CommandText;
+        if (string.IsNullOrWhiteSpace(sql))
+            throw new InvalidOperationException("Cannot prepare a command with an empty CommandText.");
+
+        var plan = NzParameterHelper.ParseTemplate(sql);
+        if (plan.UnterminatedConstruct is not null)
+            throw new InvalidOperationException(
+                $"Cannot prepare the command: the SQL text contains an unterminated {plan.UnterminatedConstruct}.");
+
+        // Fail early for parameter values that have no SQL literal instead
+        // of failing at execution time.
+        foreach (NzParameter parameter in _parameters)
+        {
+            var scratch = new ValueStringBuilder();
+            try
+            {
+                parameter.AppendSqlLiteral(ref scratch);
+            }
+            catch (NotSupportedException ex)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot prepare the command: parameter '{parameter.ParameterName}' has no SQL literal. {ex.Message}", ex);
+            }
+            finally
+            {
+                scratch.Dispose();
+            }
+        }
+
+        if (_connection is null)
+            throw new InvalidOperationException("Cannot prepare a command that is not associated with a connection.");
+
+        if (_connection.State != ConnectionState.Open)
+            throw new InvalidOperationException("Cannot prepare a command on a closed connection.");
+
+        _cachedParamSql = sql;
+        _cachedParamPlan = plan;
     }
 }

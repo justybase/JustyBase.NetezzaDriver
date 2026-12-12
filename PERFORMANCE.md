@@ -1362,6 +1362,74 @@ release-grade comparison. The win is removed async machinery, not server time.
 reads the full 11.4 MB fixture through `ReadAsync`, crossing the 64 KB buffer
 boundary, and the existing async replay/pool tests pass on both TFMs.
 
+## BlazingFastDotnet skill pass (2026-12-12): no accepted changes
+
+Process per the BlazingFastDotnet skill (measure baseline first, profile to
+find the actual bottleneck, one change at a time, keep only measurable
+wins). Environment: BenchmarkDotNet 0.16.0-preview.2, `ShortRun`/`MediumRun`,
+.NET 10.0.15, X64 NativeAOT, Windows 11, AMD Ryzen 7 7840HS. Replay fixtures
+over loopback (no appliance; the local NPS 7.2.1 lab went offline mid-pass).
+
+### Baseline (before any change)
+
+`Sync_GetValue` (`ReplayReaderBench`, ShortRun): DimDate 1.916 ms,
+Fact200k 37.99 ms, Events50k 17.36 ms; `Sync_FullDecode_NoGetValue`
+(decode only, no boxing): DimDate 1.457 ms / 20.31 KB allocated,
+Fact200k 31.50 ms / 12.03 KB. MediumRun clean-machine baseline for
+DimDate `Sync_GetValue`: 1.799 ms ± 0.041; Fact200k: 37.29 ms ± 0.48.
+
+### Profile
+
+`dotnet-trace` (default sampled-thread-time profile, 12 s) over a
+25-second full-decode loop (fact200k, no `GetValue`): ~66% of samples are
+thread-pool/IO idle (the replay server shares the process), so wall time is
+loopback-transfer bound. The top client-side exclusive cost is
+`ParseDbosTupleData` (3.24% exclusive, 4.94% inclusive), then
+`NzReadBuffer.EnsureSlow` (1.25%) and `GetStandardString` (1.04%). No
+contention, no GC pressure (decode path allocates ~12 KB per 200k-row
+operation), no thread-pool starvation in the read path.
+
+### Rejected: hoist descriptor arrays into locals in `ParseDbosTupleData`
+
+Caching the `DbosTupleDesc` arrays and inlining the null-bitmap /
+field-location / size / type lookups (six array loads per field through
+`_tupdesc` replaced by locals):
+
+| Scenario | Baseline | After | Change |
+|---|---:|---:|---:|
+| DimDate `Sync_GetValue` (Medium) | 2.043 ms | 2.019 ms | −1.2% (within noise) |
+
+The JIT already inlines the small helpers; no measurable win. Reverted.
+
+### Rejected: `BinaryPrimitives.Read*LittleEndian` for field reads
+
+Replacing `BitConverter.ToUInt16/ToInt32/ToInt64/ToInt16/ToDouble/ToSingle`
+(field payloads) and the length-prefix read in
+`FillVariableFieldOffsets` with the `BinaryPrimitives` little-endian span
+reads (one fewer slice/bounds check per varying field), measured as two
+separate steps (length reads first, then the typed reads):
+
+| Scenario | Baseline (Medium) | After | Change |
+|---|---:|---:|---:|
+| DimDate `Sync_GetValue` | 1.799 ms | 1.744–1.781 ms | −1.0%…−3.0% (borderline) |
+| Fact200k `Sync_GetValue` | 37.29 ms | 38.29 ms | +2.7% (within noise, wrong direction) |
+
+Inconsistent across scenarios and inside run-to-run noise on this machine;
+both forms lower to the same unaligned loads on x86. Reverted — no
+measurable win to keep.
+
+### Conclusion
+
+No code change accepted in this pass. The decode path is already
+allocation-free in the no-`GetValue` case (12–20 KB per multi-megabyte
+operation) and transfer-bound against the replay server; remaining
+client cost is the API-inherent boxing in `GetValue` plus the unavoidable
+per-field descriptor indexing the JIT already optimizes. Revisit only
+with a new profile that shows a different hotspot (e.g. after a workload
+shift to lazy decoding or the text-format path).
+
+## STOP - DO NOT TOUCH WITHOUT PROFILING.
+
 ## Fixed during live validation: `GetTableSizesAsync` skew parsing
 
 The full live `Category=Integration` run against a local Netezza instance

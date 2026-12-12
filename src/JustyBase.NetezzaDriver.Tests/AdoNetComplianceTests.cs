@@ -192,11 +192,20 @@ public sealed class AdoNetComplianceTests
     }
 
     [Fact]
-    public void ConnectionString_InvalidPortAndTimeout_FallBackToDefaults()
+    public void ConnectionString_InvalidPortAndTimeout_AreRejected()
     {
-        using var connection = new NzConnection(
-            "Host=h;Database=d;User=u;Password=p;Port=abc;Timeout=xyz");
+        // Strict validation: a mistyped Port/Timeout must fail fast instead
+        // of silently falling back to defaults (which could connect to the
+        // wrong port). A Timeout of 0 remains valid and keeps the default.
+        Assert.Throws<NetezzaException>(() => new NzConnection(
+            "Host=h;Database=d;User=u;Password=p;Port=abc"));
+        Assert.Throws<NetezzaException>(() => new NzConnection(
+            "Host=h;Database=d;User=u;Password=p;Port=5480;Timeout=xyz"));
+        Assert.Throws<NetezzaException>(() => new NzConnection(
+            "Host=h;Database=d;User=u;Password=p;Port=99999"));
 
+        using var connection = new NzConnection(
+            "Host=h;Database=d;User=u;Password=p;Timeout=0");
         Assert.Equal(15, connection.ConnectionTimeout);
         Assert.Contains("Port=5480", connection.ConnectionString);
         Assert.Contains("Timeout=15", connection.ConnectionString);

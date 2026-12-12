@@ -127,7 +127,11 @@ public sealed class ConnectionOptionsTests
     {
         byte[] latin1 = [0xF3]; // ó in ISO-8859-1
         Assert.Equal("ó", NzOptionParser.ToEncoding(CharEncoding.Latin1).GetString(latin1));
-        Assert.NotEqual("ó", NzOptionParser.ToEncoding(CharEncoding.Utf8).GetString(latin1));
+        // UTF-8 mode is strict: a lone Latin-1 byte is a decode failure
+        // (surfaced to callers as SQLSTATE 22021 by the row decoder), never
+        // a silent U+FFFD replacement.
+        Assert.Throws<System.Text.DecoderFallbackException>(
+            () => NzOptionParser.ToEncoding(CharEncoding.Utf8).GetString(latin1));
     }
 
     [Fact]

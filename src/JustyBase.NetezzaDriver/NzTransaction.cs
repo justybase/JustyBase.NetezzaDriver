@@ -3,7 +3,7 @@ using System.Data.Common;
 
 namespace JustyBase.NetezzaDriver;
 
-/// <summary>ADO.NET transaction over a single <see cref="NzConnection"/> session. Only <see cref="System.Data.IsolationLevel.ReadCommitted"/> (and Unspecified, mapped to it) is supported.</summary>
+/// <summary>ADO.NET transaction over a single <see cref="NzConnection"/> session. NPS runs every transaction as <see cref="System.Data.IsolationLevel.Serializable"/>, which is what <see cref="IsolationLevel"/> always reports; requesting ReadCommitted or Unspecified maps onto it.</summary>
 public sealed class NzTransaction : DbTransaction
 {
     private readonly NzConnection _connection;

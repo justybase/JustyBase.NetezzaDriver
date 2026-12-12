@@ -11,11 +11,14 @@ public sealed class NetezzaException : DbException
     /// <summary>Initializes a new instance with an empty message.</summary>
     public NetezzaException() : this(string.Empty) { }
 
-    /// <summary>Initializes a new instance with the specified message.</summary>
+    /// <summary>Initializes a new instance with the specified message. When the
+    /// message matches a known NPS error text, <see cref="SqlState"/> carries
+    /// the synthesised code (see the driver's error rules); otherwise null.</summary>
     public NetezzaException(string msg) : base(msg)
     {
         RawResponse = msg;
         Diagnostics = EmptyDiagnostics;
+        SqlState = ErrorRules.Resolve(msg);
     }
 
     /// <summary>Initializes a new instance with the specified message and inner exception.</summary>
@@ -23,16 +26,33 @@ public sealed class NetezzaException : DbException
     {
         RawResponse = msg;
         Diagnostics = EmptyDiagnostics;
+        SqlState = ErrorRules.Resolve(msg);
     }
 
     /// <summary>Wraps an existing exception with an empty message.</summary>
     public NetezzaException(Exception exception) : this(string.Empty, exception) { }
 
+    internal NetezzaException(string msg, string? sqlState) : base(msg)
+    {
+        RawResponse = msg;
+        Diagnostics = EmptyDiagnostics;
+        SqlState = sqlState ?? ErrorRules.Resolve(msg);
+    }
+
+    internal NetezzaException(string msg, string? sqlState, Exception exception) : base(msg, exception)
+    {
+        RawResponse = msg;
+        Diagnostics = EmptyDiagnostics;
+        SqlState = sqlState ?? ErrorRules.Resolve(msg);
+    }
+
     internal NetezzaException(BackendDiagnosticResponse response) : base(response.Message)
     {
         RawResponse = response.RawResponse;
         Severity = response.Severity;
-        SqlState = response.SqlState;
+        // A backend-supplied code wins; NPS usually sends none, in which
+        // case the code is synthesised from the message text.
+        SqlState = response.SqlState ?? ErrorRules.Resolve(response.Message);
         Detail = response.Detail;
         Hint = response.Hint;
         Diagnostics = response.Diagnostics;

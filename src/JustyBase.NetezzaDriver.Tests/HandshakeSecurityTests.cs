@@ -58,8 +58,29 @@ public sealed class HandshakeSecurityTests
         Assert.Contains("OnlyUnsecuredSession", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task KerberosOffered_WithIpHostAndNoTicket_FailsClosedWithKerberosMessage()
+    {
+        await using var server = ScriptedNzServer.Start(async (stream, cancellationToken) =>
+        {
+            await HandshakeWire.CompleteVersion2HandshakeAsync(stream, cancellationToken)
+                .ConfigureAwait(false);
+            await HandshakeWire.WriteAsync(stream, cancellationToken, (byte)'R').ConfigureAwait(false);
+            await HandshakeWire.WriteInt32Async(stream, 2, cancellationToken).ConfigureAwait(false);
+            await HandshakeWire.FinishAndDrainAsync(stream, cancellationToken, halfClose: false)
+                .ConfigureAwait(false);
+        });
+
+        using var connection = new NzConnection(
+            $"Host=127.0.0.1;Port={server.Port};Database=db;User=u;Kerberos=true",
+            SecurityLevelCode.OnlyUnsecuredSession);
+
+        var error = Assert.Throws<NetezzaException>(() => connection.Open());
+        Assert.Contains("Kerberos", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(2, connection.LastKerberosAuthCode);
+    }
+
     [Theory]
-    [InlineData(2, "Kerberos")]
     [InlineData(99, "Unsupported authentication")]
     public async Task UnsupportedAuthenticationMethod_FailsClosed(int authCode, string expected)
     {

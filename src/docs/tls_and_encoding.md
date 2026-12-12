@@ -63,6 +63,30 @@ not silently downgrade an explicitly strict policy.
   alias.
 - Legacy `SecurityLevel` values remain supported; `SecurityLevel` and
   `SslMode` are mutually exclusive in one connection string.
+- On Linux the driver offers its own cipher-suite list (TLS 1.3 and
+  ECDHE/DHE suites first, then the static RSA suites NPS 7.2 needs,
+  including `TLS_RSA_WITH_AES_256_CBC_SHA256`) instead of depending on the
+  host OpenSSL configuration, which on some hosts cannot reach NPS 7.2.
+  Windows and macOS use the OS defaults. If the platform refuses the
+  policy, the OS default list is kept and a warning is logged.
+- Certificate failures name the cause in the thrown exception: a host-name
+  mismatch lists the DNS names and IP addresses on the certificate, an
+  untrusted chain points at `SslCertFilePath`, and expiry is reported only
+  when the certificate is actually expired. A negotiation failure with no
+  shared protocol/cipher is reported as such, distinct from a rejected
+  certificate.
+
+## Forward secrecy (`RequireForwardSecrecy`)
+
+NPS 7.2 negotiates static RSA key exchange: its TLS sessions have **no
+forward secrecy**, so anyone who records a session and later obtains the
+server RSA key can decrypt it. With `RequireForwardSecrecy=true` the driver
+refuses such a session after the handshake and *before* sending any user
+name, password or token, and refuses cleartext fallbacks too (with an
+unsecured-only security level it fails before connecting). NPS 11.2
+(ECDHE) passes. With the default `false`, the driver logs one warning per
+such connection. Note that `RequireForwardSecrecy=true` upgrades a
+`prefer`/`PreferredUnsecured` request to ask the server for TLS.
 
 ## DBOS `CHAR` / `VARCHAR` encoding
 
@@ -72,9 +96,10 @@ driver exposes an explicit per-connection setting:
 | `CharVarcharEncoding` | Encoding |
 |---|---|
 | `latin1` (default) | ISO-8859-1 |
+| `latin9` | ISO-8859-15 (Latin-9: euro sign and seven further code points differ from Latin-1) |
 | `utf8` | UTF-8 |
 
-Aliases: `latin`, `latin-1`, `iso-8859-1`, `utf8`, `utf-8`.
+Aliases: `latin`, `latin-1`, `iso-8859-1`, `latin-9`, `iso-8859-15`, `utf8`, `utf-8`.
 
 ```csharp
 using var connection = new NzConnection(
@@ -82,9 +107,13 @@ using var connection = new NzConnection(
 ```
 
 The setting applies only to DBOS `CHAR`, `VARCHAR` and the related
-`VARFIXEDCHAR`, JSON/geometry text columns. `NCHAR`/`NVARCHAR` and the text
-protocol path remain UTF-8. Choose the value that matches the database
-encoding; Latin-1 is the historical default for parity with the other drivers.
+`VARFIXEDCHAR` columns. `NCHAR`/`NVARCHAR` and the text protocol path remain
+UTF-8. `JSON`/`JSONB`/`JSONPATH` values are exempt: NPS 11.2 declares no
+encoding for them (Latin-9 when every character fits, otherwise UTF-8), so
+they are decoded as UTF-8 when the bytes are valid UTF-8 and as Latin-9
+otherwise, regardless of this setting. Choose the value that matches the
+database encoding; Latin-1 is the historical default for parity with the
+other drivers.
 
 ## Offline verification
 

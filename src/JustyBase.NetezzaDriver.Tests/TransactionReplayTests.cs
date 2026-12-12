@@ -25,7 +25,8 @@ public sealed class TransactionReplayTests
 
         using (var transaction = connection.BeginTransaction())
         {
-            Assert.Equal(IsolationLevel.ReadCommitted, transaction.IsolationLevel);
+            // NPS runs every transaction serializably, whatever was requested.
+            Assert.Equal(IsolationLevel.Serializable, transaction.IsolationLevel);
             Assert.True(connection.InTransaction);
             transaction.Commit();
             Assert.False(connection.InTransaction);
@@ -49,7 +50,12 @@ public sealed class TransactionReplayTests
         Assert.False(connection.InTransaction);
         Assert.Contains("rollback", server.Queries.Select(sql => sql.ToLowerInvariant()));
 
-        Assert.Throws<NotSupportedException>(() => connection.BeginTransaction(IsolationLevel.Serializable));
+        using (var transaction = connection.BeginTransaction(IsolationLevel.Serializable))
+        {
+            Assert.Equal(IsolationLevel.Serializable, transaction.IsolationLevel);
+            transaction.Rollback();
+        }
+
         Assert.Throws<NotSupportedException>(() => connection.BeginTransaction(IsolationLevel.RepeatableRead));
         Assert.Throws<NotSupportedException>(() => connection.BeginTransaction(IsolationLevel.Snapshot));
         connection.Close();
@@ -81,7 +87,7 @@ public sealed class TransactionReplayTests
     }
 
     [Fact]
-    public async Task BeginTransaction_UnspecifiedIsolation_BecomesReadCommitted()
+    public async Task BeginTransaction_UnspecifiedIsolation_BecomesSerializable()
     {
         var options = new NzReplayOptions
         {
@@ -97,7 +103,7 @@ public sealed class TransactionReplayTests
         using var connection = Open(server.Port);
         using var transaction = connection.BeginTransaction(IsolationLevel.Unspecified);
 
-        Assert.Equal(IsolationLevel.ReadCommitted, transaction.IsolationLevel);
+        Assert.Equal(IsolationLevel.Serializable, transaction.IsolationLevel);
         transaction.Commit();
     }
 

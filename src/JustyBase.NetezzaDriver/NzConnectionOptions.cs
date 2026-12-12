@@ -94,6 +94,12 @@ internal static class NzOptionParser
             case "iso8859-1":
                 encoding = CharEncoding.Latin1;
                 return true;
+            case "latin9":
+            case "latin-9":
+            case "iso-8859-15":
+            case "iso8859-15":
+                encoding = CharEncoding.Latin9;
+                return true;
             case "utf8":
             case "utf-8":
                 encoding = CharEncoding.Utf8;
@@ -108,12 +114,18 @@ internal static class NzOptionParser
     {
         CharEncoding.Latin1 => "latin1",
         CharEncoding.Utf8 => "utf8",
+        CharEncoding.Latin9 => "latin9",
         _ => throw new ArgumentOutOfRangeException(nameof(encoding)),
     };
 
+    // UTF-8 mode is strict: invalid bytes fail the statement with SQLSTATE
+    // 22021 (see GetStandardString) instead of silently becoming U+FFFD.
+    private static readonly System.Text.Encoding StrictUtf8 = new System.Text.UTF8Encoding(false, true);
+
     internal static System.Text.Encoding ToEncoding(CharEncoding encoding) => encoding switch
     {
-        CharEncoding.Utf8 => System.Text.Encoding.UTF8,
+        CharEncoding.Utf8 => StrictUtf8,
+        CharEncoding.Latin9 => Latin9Encoding.Instance,
         _ => System.Text.Encoding.Latin1,
     };
 }
@@ -141,4 +153,19 @@ internal sealed record NzConnectionSettings(
     string? SslCertFilePath,
     bool? RejectUnauthorized,
     CharEncoding CharVarcharEncoding,
-    bool SendClientOsUser);
+    bool SendClientOsUser,
+    bool TcpKeepAlive,
+    int TcpKeepAliveIdleSeconds,
+    int TcpKeepAliveIntervalSeconds,
+    int TcpKeepAliveCount,
+    bool PoolingEnabled,
+    int PoolTimeoutSeconds,
+    System.Collections.Generic.IReadOnlyList<System.Collections.Generic.KeyValuePair<string, string>> SessionSettings,
+    bool RequireForwardSecrecy,
+    string LocalDataDir,
+    bool UnloadOverwrite,
+    bool UnloadTimestamp,
+    bool KerberosEnabled,
+    string? KerberosUsername,
+    string? KerberosPassword,
+    string? KerberosDomain);

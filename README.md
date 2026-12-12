@@ -121,8 +121,26 @@ using var connection = new NzConnection(builder.ConnectionString);
 connection.Open();
 ```
 
-Pooling is explicit: `NzConnection` does not create a pool. Pass the same
-builder to `NzConnectionPool` when you want pooled physical connections.
+Pooling comes in two forms. With `Pooling=true` in the connection string,
+`NzConnection` pools transparently: `Close()` returns a clean session to a
+process-wide pool and the next `Open()` reuses it (validated with
+`SELECT 1`, bounded by `MaxPoolSize`/`PoolTimeout`, idle sessions pruned by
+`ConnectionIdleTimeout`/`ConnectionLifetime`; `NzConnection.ClearPool(conn)`
+and `ClearAllPools()` close idle sessions). A session a statement may have
+changed (SET, temp objects, unknown verbs), one left in an aborted
+transaction, or one closed mid-statement is closed physically instead of
+being pooled. Without `Pooling=true` (the default for a bare connection
+string), every `Open()` is a fresh physical session. The explicit
+`NzConnectionPool` object remains available with min-size maintenance,
+checkout validation and lifetime rules; the two mechanisms compose because
+the explicit pool strips the `Pooling` key from its physical connections.
+
+Connection strings are validated strictly at construction: unknown keys,
+malformed or out-of-range values for known keys, and conflicting alias
+values (`User` vs `Username`, differing) are rejected before any network
+I/O, with messages that name the key but never echo its value. See
+[`src/docs/connection_options.md`](https://github.com/justyBase/JustyBase.NetezzaDriver/blob/master/src/docs/connection_options.md)
+for the full option list, including `TcpKeepAlive*` tuning.
 
 ## Feature overview
 
@@ -132,13 +150,17 @@ builder to `NzConnectionPool` when you want pooled physical connections.
 | Asynchronous ADO.NET | ✅ | `OpenAsync`, `ExecuteReaderAsync`, `ReadAsync`, cancellation tokens |
 | Named parameters | ✅ | `:name` and `@name` |
 | Positional parameters | ✅ | `?` |
-| Connection pooling | ✅ | Min/max size, idle timeout, lifetime, validation |
-| Transactions | ✅ | `ReadCommitted`, explicit commit/rollback, no nesting |
+| Connection pooling | ✅ | Transparent (`Pooling=true`) and explicit `NzConnectionPool`; dirty-session rejection, validation, lifetime |
+| Transactions | ✅ | `Serializable` (actual NPS mode), aborted-state tracking (`25P02`/`40000`/`08007`), no nesting |
 | Column metadata | ✅ | Standard schema plus `ProviderType`, `TypeModifier`, declared type |
 | Catalog introspection | ✅ | Schemas, tables, columns, views, procedures, keys, sizes, sessions |
+| Standard `GetSchema` collections | ✅ | `MetaDataCollections`, `Restrictions`, `DataSourceInformation`, `Databases`, `Tables`, `Columns`, keys, … |
+| `DbBatch` / `DbDataAdapter` | ✅ | One round trip per batch; per-command `RecordsAffected` |
+| Exact `NUMERIC(38)` reading | ✅ | `GetSqlDecimal` / `GetBigInteger` — no silent rounding |
 | Command timeout | ✅ | Per connection and per command, covering the reader lifetime |
 | Query cancellation | ✅ | `CancelQuery`, `CancelQueryAsync` and `CancellationToken` |
 | TLS / certificate validation | ✅ | `sslmode=disable/prefer/require/verify-ca/verify-full` |
+| Kerberos authentication | ✅ | KRB5 sendauth (code 2) and GSS (code 7) via BCL `NegotiateAuthentication`; ambient ticket cache/SSPI or explicit principal; mutual authentication verified when `Kerberos=true` |
 | Binary text encoding | ✅ | `CharVarcharEncoding=latin1/utf8` for DBOS `CHAR`/`VARCHAR` |
 | Streaming rows | ✅ | Reader and mapped async enumeration |
 | Bulk copy | ✅ | `NzBulkCopy` uses the external-table protocol with row-by-row fallback |
@@ -151,15 +173,18 @@ builder to `NzConnectionPool` when you want pooled physical connections.
 The driver deliberately focuses on the ADO.NET core. It does **not** include:
 
 - an EF Core provider, DI registration helpers or health checks;
-- `DbDataSource` or transparent pooling through `Pooling=true` — `NzConnection`
-  always opens one physical session, so use `NzConnectionPool` explicitly;
-- `DbBatch` or provider-specific batch execution;
-- standard `DbConnection.GetSchema()` collections — use `connection.Meta` and
-  the reader schema APIs instead;
+- `DbDataSource` — `NzConnection` pools transparently with `Pooling=true`
+  and explicitly via `NzConnectionPool`, but there is no `DbDataSource`
+  object;
+- Kerberos with an **IP-literal host**: the SPN `netezza/<host>` cannot
+  exist in a KDC for an IP address, so Kerberos connections must use the
+  appliance FQDN as `Host` (the failure message says so explicitly);
 - server-side prepared statements or a binary Bind protocol — parameters are
-  rendered as escaped SQL literals before execution;
-- element-wise decoding for array, JSON/JSONB and similar complex columns —
-  they surface as raw payload text; cast or extract values in SQL;
+  rendered as escaped SQL literals before execution (`Prepare()` validates
+  and caches the client-side template only);
+- element-wise decoding for array and JSON/JSONB columns — they surface as
+  raw payload text (JSON-family text is decoded UTF-8/Latin-9 automatically);
+  cast or extract values in SQL;
 - streaming bulk copy from an arbitrary sequence — `NzBulkCopy` buffers source
   rows to infer external-column widths and fallback eligibility;
 - `CancellationToken` parameters on the `NzConnection.Meta` catalog helpers.
@@ -203,11 +228,17 @@ var count = await command2.ExecuteScalarAsync();
 | `string` | escaped string literal |
 | `char` | escaped single character |
 | `DateTime` | `'yyyy-MM-dd HH:mm:ss.ffffff'` |
+| `DateTimeOffset` | `'yyyy-MM-dd HH:mm:ss.ffffff'` (zero offset only; other offsets throw — bind `UtcDateTime`) |
 | `DateOnly` | `'yyyy-MM-dd'` |
-| `TimeOnly` | `'HH:mm:ss'` |
-| `TimeSpan` | `'hh:mm:ss'` (days dropped, no fraction) |
+| `TimeOnly` | `'HH:mm:ss[.fffffff]'` (fraction kept) |
+| `TimeSpan` | `'[-][d.]hh:mm:ss[.fffffff]'` (sign, days and fraction kept) |
+| `BigInteger`, `SqlDecimal` | exact unquoted numeric text |
+| enum | its underlying numeric value |
 | `byte[]` | `x'hex'` |
 | `Guid` | `'guid'` |
+
+Any other value type throws `NotSupportedException`; convert it explicitly
+before binding. Rendering is always invariant-culture.
 
 See [`src/docs/parameters.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/parameters.md) for the full reference.
 
@@ -217,7 +248,10 @@ See [`src/docs/parameters.md`](https://github.com/justybase/JustyBase.NetezzaDri
 `decimal` and `GetFieldType` reports `typeof(decimal)`. Precision 29–38 is
 returned as the server's exact decimal text (`string`), because `System.Decimal`
 has only 29 significant digits and silently rounds wider values. The CLR type is
-chosen from the declared precision, never from an individual row value.
+chosen from the declared precision, never from an individual row value. Read
+wide values exactly with `GetSqlDecimal` / `GetFieldValue<SqlDecimal>` (up to
+38 digits) or `GetBigInteger`; `GetDecimal` on a precision 29–38 value throws
+with SQLSTATE `22003` rather than rounding.
 
 `CHAR`/`VARCHAR` values on the binary (DBOS) path are decoded as Latin-1 by
 default, matching the Rust, Node and Python drivers. Databases that store those
@@ -428,9 +462,11 @@ cannot be combined in one connection string.
 | `DbDataReader` | `NzDataReader` |
 | `DbParameter` / `DbParameterCollection` | Named and positional parameters |
 | `DbTransaction` | `NzTransaction` |
-| `DbProviderFactory` | `NzFactory.Instance` |
+| `DbProviderFactory` | `NzFactory.Instance` (plus `NzFactory.Register()`) |
+| `DbBatch` / `DbBatchCommand` | `NzBatch` / `NzBatchCommand` via `connection.CreateBatch()` |
+| `DbDataAdapter` | `NzDataAdapter` |
 | `DbConnectionStringBuilder` | `NzConnectionStringBuilder` |
-| `IsolationLevel` | `ReadCommitted` and `Unspecified`; other levels and nested transactions throw |
+| `IsolationLevel` | Always `Serializable` (the level NPS actually runs); `Serializable`, `ReadCommitted` and `Unspecified` requests are accepted, nested transactions throw |
 | `ChangeDatabase` | `SET CATALOG`; rejected during an active transaction |
 
 ### Provider factory and connection strings
@@ -495,7 +531,11 @@ Async stays within roughly 1–3% of sync wall-clock time and 0–5% of sync all
 `NetezzaException` exposes structured backend information:
 
 - `Message` — primary server message
-- `SqlState`, `Severity`, `Detail`, `Hint` — structured fields when available
+- `SqlState`, `Severity`, `Detail`, `Hint` — structured fields when available.
+  NPS sends no SQLSTATE on the wire, so when the backend supplies none the
+  driver synthesises one from the error text (for example `22012` for
+  "Divide by 0", `57014` for a cancelled/timed-out statement); the message
+  text itself is preserved verbatim. A backend-supplied code always wins.
 - `RawResponse` — complete decoded backend payload
 - `Diagnostics` — all protocol fields, including fields unknown to this driver
 

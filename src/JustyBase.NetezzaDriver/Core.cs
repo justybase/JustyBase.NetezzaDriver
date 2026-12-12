@@ -111,6 +111,11 @@ public enum CharEncoding
 
     /// <summary>UTF-8.</summary>
     Utf8 = 1,
+
+    /// <summary>ISO-8859-15 (Latin-9). Differs from Latin-1 at the euro sign
+    /// and seven further code points; select it for databases whose stored
+    /// CHAR/VARCHAR text is Latin-9 encoded.</summary>
+    Latin9 = 2,
 }
 
 

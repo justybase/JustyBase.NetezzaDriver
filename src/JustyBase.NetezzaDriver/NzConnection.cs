@@ -53,7 +53,25 @@ public sealed partial class NzConnection : DbConnection
 
     private readonly List<string> _commandsWithCount = ["INSERT", "DELETE", "UPDATE"];
     private readonly ILogger? _logger = null!;
-    private readonly bool _tcpKeepAlive = true;
+    private bool _tcpKeepAlive = true;
+    private int _tcpKeepAliveIdleSeconds = NzConnectionStringBuilder.DefaultTcpKeepAliveIdleSeconds;
+    private int _tcpKeepAliveIntervalSeconds = NzConnectionStringBuilder.DefaultTcpKeepAliveIntervalSeconds;
+    private int _tcpKeepAliveCount = NzConnectionStringBuilder.DefaultTcpKeepAliveCount;
+
+    internal bool TcpKeepAliveEnabled => _tcpKeepAlive;
+    internal int TcpKeepAliveIdleSeconds => _tcpKeepAliveIdleSeconds;
+    internal int TcpKeepAliveIntervalSeconds => _tcpKeepAliveIntervalSeconds;
+    internal int TcpKeepAliveCount => _tcpKeepAliveCount;
+
+    private bool _poolingEnabled;
+    private int _poolTimeoutSeconds = NzConnectionStringBuilder.DefaultPoolTimeoutSeconds;
+    private int _poolMaxSize = 10;
+    private int _poolIdleTimeoutSeconds = 30;
+    private int _poolLifetimeSeconds;
+    private readonly List<KeyValuePair<string, string>> _sessionSettings = [];
+
+    internal bool PoolingEnabled => _poolingEnabled;
+    internal IReadOnlyList<KeyValuePair<string, string>> ConfiguredSessionSettings => _sessionSettings;
 
     private BackendKeyDataMessage? _backendKeyData;
 
@@ -278,6 +296,25 @@ public sealed partial class NzConnection : DbConnection
         _port = parameters.Port ?? 5480;
         _bulkInsertEnabled = parameters.BulkInsert;
         _sendClientOsUser = parameters.SendClientOsUser;
+        _tcpKeepAlive = parameters.TcpKeepAlive;
+        _tcpKeepAliveIdleSeconds = parameters.TcpKeepAliveIdleSeconds;
+        _tcpKeepAliveIntervalSeconds = parameters.TcpKeepAliveIntervalSeconds;
+        _tcpKeepAliveCount = parameters.TcpKeepAliveCount;
+        _poolingEnabled = parameters.PoolingEnabled;
+        _poolTimeoutSeconds = parameters.PoolTimeoutSeconds;
+        _poolMaxSize = parameters.MaxPoolSize;
+        _poolIdleTimeoutSeconds = parameters.ConnectionIdleTimeout;
+        _poolLifetimeSeconds = parameters.ConnectionLifetime;
+        _sessionSettings.Clear();
+        _sessionSettings.AddRange(parameters.SessionSettings);
+        _requireForwardSecrecy = parameters.RequireForwardSecrecy;
+        _localDataDir = parameters.LocalDataDir;
+        _unloadOverwrite = parameters.UnloadOverwrite;
+        _unloadTimestamp = parameters.UnloadTimestamp;
+        _kerberosEnabled = parameters.KerberosEnabled;
+        _kerberosUsername = parameters.KerberosUsername ?? string.Empty;
+        _kerberosPassword = parameters.KerberosPassword ?? string.Empty;
+        _kerberosDomain = parameters.KerberosDomain ?? string.Empty;
         ConnectionTimeoutDuration = parameters.Timeout.HasValue
             ? TimeSpan.FromSeconds(parameters.Timeout.Value)
             : TimeSpan.FromSeconds(15);
@@ -351,49 +388,72 @@ public sealed partial class NzConnection : DbConnection
         if (!builder.ContainsKey("User") && !builder.ContainsKey("Username"))
             throw new NetezzaException("Username is required in connection string");
 
-        if (!builder.ContainsKey("Password") && !builder.ContainsKey("Pwd"))
+        // With Kerberos (strict or an explicit principal) the password is
+        // optional: ambient credentials (ticket cache / logon session) or
+        // KerberosPassword authenticate instead.
+        bool kerberosRequested = ParseOptionalBool(builder, "Kerberos", fallback: false)
+            || builder.ContainsKey("KerberosUsername");
+
+        if (!kerberosRequested && !builder.ContainsKey("Password") && !builder.ContainsKey("Pwd"))
             throw new NetezzaException("Password is required in connection string");
 
         if (!builder.ContainsKey("Host") && !builder.ContainsKey("Server"))
             throw new NetezzaException("Host is required in connection string");
 
+        ValidateConnectionStringKeys(builder);
+
         string? database = builder.TryGetValue("Database", out var rawDatabase)
             ? Convert.ToString(rawDatabase, CultureInfo.InvariantCulture)
             : null;
 
-        int? port = null;
-        if (builder.TryGetValue("Port", out var rawPort)
-            && int.TryParse(
-                Convert.ToString(rawPort, CultureInfo.InvariantCulture),
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture,
-                out var parsedPort))
-        {
-            port = parsedPort;
-        }
+        // Known keys are validated strictly: a mistyped Port or Timeout used
+        // to fall back silently to the default, so a typo could connect to
+        // the wrong port (or with the wrong timeout) without any signal.
+        // Error texts name the key and the allowed shape, never the value,
+        // so a secret pasted into the wrong key cannot leak into logs.
+        int? port = ParseOptionalInt(builder, "Port", 1, 65535);
 
-        int? timeout = null;
-        if (builder.TryGetValue("Timeout", out var rawTimeout)
-            && int.TryParse(
-                Convert.ToString(rawTimeout, CultureInfo.InvariantCulture),
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture,
-                out var parsedTimeout)
-            && parsedTimeout > 0)
-        {
-            timeout = parsedTimeout;
-        }
-        // `Pooling` is deliberately not read here: a single `NzConnection` is
-        // one physical session. Pooling is provided by `NzConnectionPool`,
-        // which strips the pool-sizing keys before creating its templates.
-        int minPoolSize = builder.TryGetValue("MinPoolSize", out _) ? builder.MinPoolSize : 0;
-        int maxPoolSize = builder.TryGetValue("MaxPoolSize", out _) ? builder.MaxPoolSize : 10;
-        int connectionIdleTimeout = builder.TryGetValue("ConnectionIdleTimeout", out _) ? builder.ConnectionIdleTimeout : 30;
-        int connectionLifetime = builder.TryGetValue("ConnectionLifetime", out _) ? builder.ConnectionLifetime : 0;
-        int connectionValidationInterval = builder.TryGetValue("ConnectionValidationInterval", out _)
-            ? builder.ConnectionValidationInterval
-            : NzConnectionStringBuilder.DefaultConnectionValidationInterval;
-        bool bulkInsert = !builder.TryGetValue("BulkInsert", out _) || builder.BulkInsert;
+        int? parsedTimeout = ParseOptionalInt(builder, "Timeout", 0, int.MaxValue);
+        int? timeout = parsedTimeout is > 0 ? parsedTimeout : null;
+        // Transparent pooling is opt-in: only an explicit Pooling=true (or
+        // another truthy spelling) enables it for this connection string.
+        // `NzConnectionPool` remains the explicit-pool API and reads the
+        // pool-sizing keys itself.
+        bool poolingEnabled = builder.ContainsKey("Pooling")
+            && ParseOptionalBool(builder, "Pooling", fallback: false);
+        int poolTimeout = ParseOptionalInt(builder, "PoolTimeout", 0, 3600)
+            ?? NzConnectionStringBuilder.DefaultPoolTimeoutSeconds;
+        var sessionSettings = ParseSessionSettings(builder);
+        bool requireForwardSecrecy = ParseOptionalBool(builder, "RequireForwardSecrecy", fallback: false);
+        bool kerberosEnabled = ParseOptionalBool(builder, "Kerberos", fallback: false);
+        string? kerberosUsername = builder.TryGetValue("KerberosUsername", out var rawKrbUser)
+            ? Convert.ToString(rawKrbUser, CultureInfo.InvariantCulture)
+            : null;
+        string? kerberosPassword = builder.TryGetValue("KerberosPassword", out var rawKrbPassword)
+            ? Convert.ToString(rawKrbPassword, CultureInfo.InvariantCulture)
+            : null;
+        string? kerberosDomain = builder.TryGetValue("KerberosDomain", out var rawKrbDomain)
+            ? Convert.ToString(rawKrbDomain, CultureInfo.InvariantCulture)
+            : null;
+        string localDataDir = builder.TryGetValue("LocalDataDir", out var rawLocalDataDir)
+            ? Convert.ToString(rawLocalDataDir, CultureInfo.InvariantCulture) ?? string.Empty
+            : string.Empty;
+        bool unloadOverwrite = ParseOptionalBool(builder, "UnloadOverwrite", fallback: false);
+        bool unloadTimestamp = ParseOptionalBool(builder, "UnloadTimestamp", fallback: false);
+        int minPoolSize = ParseOptionalInt(builder, "MinPoolSize", 0, int.MaxValue) ?? 0;
+        int maxPoolSize = ParseOptionalInt(builder, "MaxPoolSize", 1, int.MaxValue) ?? 10;
+        int connectionIdleTimeout = ParseOptionalInt(builder, "ConnectionIdleTimeout", 0, int.MaxValue) ?? 30;
+        int connectionLifetime = ParseOptionalInt(builder, "ConnectionLifetime", 0, int.MaxValue) ?? 0;
+        int connectionValidationInterval = ParseOptionalInt(builder, "ConnectionValidationInterval", 0, int.MaxValue)
+            ?? NzConnectionStringBuilder.DefaultConnectionValidationInterval;
+        bool bulkInsert = ParseOptionalBool(builder, "BulkInsert", fallback: true);
+        bool tcpKeepAlive = ParseOptionalBool(builder, "TcpKeepAlive", fallback: true);
+        int tcpKeepAliveIdle = ParseOptionalInt(builder, "TcpKeepAliveIdle", 1, 86400)
+            ?? NzConnectionStringBuilder.DefaultTcpKeepAliveIdleSeconds;
+        int tcpKeepAliveInterval = ParseOptionalInt(builder, "TcpKeepAliveInterval", 1, 86400)
+            ?? NzConnectionStringBuilder.DefaultTcpKeepAliveIntervalSeconds;
+        int tcpKeepAliveCount = ParseOptionalInt(builder, "TcpKeepAliveCount", 1, 100)
+            ?? NzConnectionStringBuilder.DefaultTcpKeepAliveCount;
 
         bool hasSslMode = TryGetOption(builder, NzOptionParser.SslModeKeys, out string rawSslMode);
         bool hasSecurityLevel = TryGetOption(builder, NzOptionParser.SecurityLevelKeys, out string rawSecurityLevel);
@@ -409,7 +469,7 @@ public sealed partial class NzConnection : DbConnection
             if (!NzOptionParser.TryParseSslMode(rawSslMode, out SslMode parsedSslMode))
             {
                 throw new NetezzaException(
-                    $"Invalid SslMode '{rawSslMode}'. Expected disable, prefer, require, verify-ca or verify-full.");
+                    "Invalid SslMode. Expected disable, prefer, require, verify-ca or verify-full.");
             }
             sslMode = parsedSslMode;
         }
@@ -419,7 +479,8 @@ public sealed partial class NzConnection : DbConnection
         {
             if (!NzOptionParser.TryParseSecurityLevel(rawSecurityLevel, out SecurityLevelCode parsedSecurityLevel))
             {
-                throw new NetezzaException($"Invalid SecurityLevel '{rawSecurityLevel}'.");
+                throw new NetezzaException(
+                    "Invalid SecurityLevel. Expected 0, 1, 2, 3 or PreferredUnsecured, OnlyUnsecuredSession, PreferredSecuredSession, OnlySecuredSession.");
             }
             securityLevel = parsedSecurityLevel;
         }
@@ -432,7 +493,7 @@ public sealed partial class NzConnection : DbConnection
                 "true" or "1" => true,
                 "false" or "0" => false,
                 _ => throw new NetezzaException(
-                    $"Invalid RejectUnauthorized '{rawRejectUnauthorized}'. Expected true or false."),
+                    "Invalid RejectUnauthorized. Expected true or false."),
             };
         }
 
@@ -441,7 +502,7 @@ public sealed partial class NzConnection : DbConnection
             && !NzOptionParser.TryParseCharEncoding(rawCharEncoding, out charVarcharEncoding))
         {
             throw new NetezzaException(
-                $"Invalid CharVarcharEncoding '{rawCharEncoding}'. Expected latin1 or utf8.");
+                "Invalid CharVarcharEncoding. Expected latin1, latin9 or utf8.");
         }
 
         bool sendClientOsUser = true;
@@ -452,7 +513,7 @@ public sealed partial class NzConnection : DbConnection
                 "true" or "1" => true,
                 "false" or "0" => false,
                 _ => throw new NetezzaException(
-                    $"Invalid SendClientOsUser '{rawSendClientOsUser}'. Expected true or false."),
+                    "Invalid SendClientOsUser. Expected true or false."),
             };
         }
 
@@ -482,7 +543,202 @@ public sealed partial class NzConnection : DbConnection
             sslCertFilePath,
             rejectUnauthorized,
             charVarcharEncoding,
-            sendClientOsUser);
+            sendClientOsUser,
+            tcpKeepAlive,
+            tcpKeepAliveIdle,
+            tcpKeepAliveInterval,
+            tcpKeepAliveCount,
+            poolingEnabled,
+            poolTimeout,
+            sessionSettings,
+            requireForwardSecrecy,
+            localDataDir.Trim(),
+            unloadOverwrite,
+            unloadTimestamp,
+            kerberosEnabled,
+            string.IsNullOrWhiteSpace(kerberosUsername) ? null : kerberosUsername,
+            kerberosPassword,
+            string.IsNullOrWhiteSpace(kerberosDomain) ? null : kerberosDomain);
+    }
+
+    private static readonly HashSet<string> AllowedSessionSettings = new(StringComparer.Ordinal)
+    {
+        "time_zone", "client_application_name", "client_workstation_name",
+        "client_user_id", "client_accounting_string", "priority",
+        "query_timeout", "inlist_threshold", "show_deleted_records",
+        "serializable", "max_query_restarts", "enable_hashjoin",
+        "enable_mergejoin", "enable_nestloop", "enable_seqscan",
+        "enable_jit_stats", "enable_jit_join", "enable_factrel_planner",
+        "factrel_size_threshold",
+    };
+
+    private static List<KeyValuePair<string, string>> ParseSessionSettings(NzConnectionStringBuilder builder)
+    {
+        var result = new List<KeyValuePair<string, string>>();
+        foreach (string key in builder.Keys)
+        {
+            string lowered = key.ToLowerInvariant();
+            if (!lowered.StartsWith("session.", StringComparison.Ordinal))
+                continue;
+
+            string name = lowered["session.".Length..];
+            if (!AllowedSessionSettings.Contains(name))
+            {
+                throw new NetezzaException(
+                    $"Unknown session setting 'Session.{name}'. Supported session settings are: {string.Join(", ", AllowedSessionSettings.OrderBy(static s => s, StringComparer.Ordinal))}.");
+            }
+
+            builder.TryGetValue(key, out var raw);
+            result.Add(new KeyValuePair<string, string>(name, Convert.ToString(raw, CultureInfo.InvariantCulture) ?? string.Empty));
+        }
+
+        return result;
+    }
+
+    private static readonly HashSet<string> SupportedConnectionStringKeys = new(StringComparer.Ordinal)
+    {
+        "host", "server", "database", "user", "username", "pwd", "password",
+        "port", "timeout", "pooling", "pooltimeout", "minpoolsize", "maxpoolsize",
+        "connectionidletimeout", "connectionlifetime", "connectionvalidationinterval",
+        "bulkinsert", "tcpkeepalive", "tcpkeepaliveidle", "tcpkeepaliveinterval", "tcpkeepalivecount",
+        "localdatadir", "unloadoverwrite", "unloadtimestamp",
+        "sslmode", "ssl_mode", "securitylevel", "security_level", "requireforwardsecrecy",
+        "kerberos", "kerberosusername", "kerberospassword", "kerberosdomain",
+        "sslcertfilepath", "sslcerfilepath", "ssl_cert", "sslcert",
+        "rejectunauthorized", "reject_unauthorized",
+        "charvarcharencoding", "char_varchar_encoding", "charvarcharencoding", "charvarencoding",
+        "sendclientosuser", "send_client_os_user", "clientosuser", "client_os_user",
+    };
+
+    private static readonly string[] CanonicalConnectionStringKeyNames =
+    [
+        "Host", "Database", "User", "Password", "Port", "Timeout", "Pooling",
+        "MinPoolSize", "MaxPoolSize", "PoolTimeout", "ConnectionIdleTimeout", "ConnectionLifetime",
+        "ConnectionValidationInterval", "BulkInsert", "LocalDataDir", "UnloadOverwrite", "UnloadTimestamp", "TcpKeepAlive",
+        "TcpKeepAliveIdle", "TcpKeepAliveInterval", "TcpKeepAliveCount",
+        "SslMode", "SecurityLevel", "RequireForwardSecrecy", "SslCertFilePath", "RejectUnauthorized",
+        "CharVarcharEncoding", "SendClientOsUser",
+        "Kerberos", "KerberosUsername", "KerberosPassword", "KerberosDomain",
+    ];
+
+    // Unknown keys used to be ignored silently, so a typo such as
+    // "SecurtyLevel=3" quietly downgraded a TLS-required session to the
+    // default policy. Refuse them before any network I/O, naming the key
+    // (never its value) and suggesting the closest known key.
+    private static void ValidateConnectionStringKeys(NzConnectionStringBuilder builder)
+    {
+        foreach (string key in builder.Keys)
+        {
+            if (key.ToLowerInvariant().StartsWith("session.", StringComparison.Ordinal))
+                continue;
+
+            if (!SupportedConnectionStringKeys.Contains(key.ToLowerInvariant()))
+            {
+                string suggestion = SuggestConnectionStringKey(key);
+                throw new NetezzaException(suggestion.Length > 0
+                    ? $"Unknown connection string key '{key}'. Did you mean '{suggestion}'?"
+                    : $"Unknown connection string key '{key}'.");
+            }
+        }
+
+        RejectConflictingAliases(builder, "User", "Username");
+        RejectConflictingAliases(builder, "Host", "Server");
+        RejectConflictingAliases(builder, "Password", "Pwd");
+    }
+
+    private static void RejectConflictingAliases(NzConnectionStringBuilder builder, string first, string second)
+    {
+        if (builder.ContainsKey(first) && builder.ContainsKey(second))
+        {
+            builder.TryGetValue(first, out var firstValue);
+            builder.TryGetValue(second, out var secondValue);
+            string firstText = Convert.ToString(firstValue, CultureInfo.InvariantCulture) ?? string.Empty;
+            string secondText = Convert.ToString(secondValue, CultureInfo.InvariantCulture) ?? string.Empty;
+            if (!string.Equals(firstText, secondText, StringComparison.Ordinal))
+            {
+                throw new NetezzaException(
+                    $"The connection string specifies both '{first}' and '{second}' with different values; specify only one.");
+            }
+        }
+    }
+
+    private static string SuggestConnectionStringKey(string unknownKey)
+    {
+        string lowered = unknownKey.ToLowerInvariant();
+        string best = string.Empty;
+        int bestDistance = int.MaxValue;
+        foreach (string candidate in CanonicalConnectionStringKeyNames)
+        {
+            int distance = LevenshteinDistance(lowered, candidate.ToLowerInvariant());
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = candidate;
+            }
+        }
+
+        return bestDistance <= 2 ? best : string.Empty;
+    }
+
+    private static int LevenshteinDistance(string a, string b)
+    {
+        if (a.Length == 0)
+            return b.Length;
+        if (b.Length == 0)
+            return a.Length;
+
+        Span<int> previous = stackalloc int[b.Length + 1];
+        Span<int> current = stackalloc int[b.Length + 1];
+        for (int j = 0; j <= b.Length; j++)
+            previous[j] = j;
+
+        for (int i = 1; i <= a.Length; i++)
+        {
+            current[0] = i;
+            for (int j = 1; j <= b.Length; j++)
+            {
+                int substitution = previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1);
+                int deletion = previous[j] + 1;
+                int insertion = current[j - 1] + 1;
+                current[j] = Math.Min(substitution, Math.Min(deletion, insertion));
+            }
+
+            Span<int> tmp = previous;
+            previous = current;
+            current = tmp;
+        }
+
+        return previous[b.Length];
+    }
+
+    private static int? ParseOptionalInt(NzConnectionStringBuilder builder, string key, int min, int max)
+    {
+        if (!builder.TryGetValue(key, out var raw))
+            return null;
+
+        string text = Convert.ToString(raw, CultureInfo.InvariantCulture) ?? string.Empty;
+        if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+            || parsed < min || parsed > max)
+        {
+            throw new NetezzaException(
+                $"Invalid {key}. Expected an integer between {min.ToString(CultureInfo.InvariantCulture)} and {max.ToString(CultureInfo.InvariantCulture)}.");
+        }
+
+        return parsed;
+    }
+
+    private static bool ParseOptionalBool(NzConnectionStringBuilder builder, string key, bool fallback)
+    {
+        if (!builder.TryGetValue(key, out var raw))
+            return fallback;
+
+        string text = (Convert.ToString(raw, CultureInfo.InvariantCulture) ?? string.Empty).Trim().ToLowerInvariant();
+        return text switch
+        {
+            "true" or "1" or "yes" or "on" => true,
+            "false" or "0" or "no" or "off" => false,
+            _ => throw new NetezzaException($"Invalid {key}. Expected true or false."),
+        };
     }
 
     private static bool TryGetOption(
@@ -522,6 +778,37 @@ public sealed partial class NzConnection : DbConnection
     /// Internal so the trade-off can be measured without a public tuning knob.
     /// </summary>
     internal int ReadBufferSize { get; set; } = _bufferSize;
+
+    // Enables keepalive with the configured idle/interval/count. Platforms
+    // differ in which of the three values they accept (idle and interval
+    // are widely supported; the probe count is not everywhere), so each is
+    // applied independently and a refusal keeps the OS default for that
+    // value with a warning, matching the other drivers' behaviour.
+    private void ApplyTcpKeepAlive(Socket socket)
+    {
+        socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+
+        TrySetKeepAliveOption(socket, SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, _tcpKeepAliveIdleSeconds, "idle");
+        TrySetKeepAliveOption(socket, SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, _tcpKeepAliveIntervalSeconds, "interval");
+        // SocketOptionName.TcpKeepAliveCount is not exposed on net8.0-net10.0,
+        // so the probe count stays parsed/stored for round-tripping but the
+        // OS default applies until a runtime exposing it is targeted.
+        _logger?.LogDebug(
+            "TCP keepalive probe count ({KeepAliveCount}) is not applied on this runtime; keeping the OS default.",
+            _tcpKeepAliveCount);
+    }
+
+    private void TrySetKeepAliveOption(Socket socket, SocketOptionLevel level, SocketOptionName option, int value, string name)
+    {
+        try
+        {
+            socket.SetSocketOption(level, option, value);
+        }
+        catch (Exception ex) when (ex is SocketException or PlatformNotSupportedException or InvalidOperationException)
+        {
+            _logger?.LogWarning(ex, "TCP keepalive {KeepAliveOption} could not be set; keeping the OS default.", name);
+        }
+    }
 
     private Stream Initialize(string host, int port, bool useBufferedStream = true, bool setSocketBufferSizes = false)
     {
@@ -563,7 +850,7 @@ public sealed partial class NzConnection : DbConnection
 
             if (_tcpKeepAlive)
             {
-                _socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                ApplyTcpKeepAlive(_socket);
             }
             if (useBufferedStream)
             {
@@ -621,7 +908,7 @@ public sealed partial class NzConnection : DbConnection
 
             if (_tcpKeepAlive)
             {
-                _socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                ApplyTcpKeepAlive(_socket);
             }
 
             return useBufferedStream
@@ -671,11 +958,20 @@ public sealed partial class NzConnection : DbConnection
         // Only cancels for this connection are serialized. A slow cancel on
         // another connection must not delay this one (the old static lock did).
         await _cancelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        _cancelInProgress = true;
         try
         {
             backendKey = Volatile.Read(ref _backendKeyData);
             if (backendKey is null || _stream is null || _state == ConnectionState.Closed ||
                 Volatile.Read(ref _sessionGeneration) != sessionGeneration)
+            {
+                return;
+            }
+
+            // Never cancel an idle session or one whose answer is already
+            // complete: a late cancel request can reach the idle session
+            // afterwards and abort its open transaction.
+            if (!_commandInFlight || _answerComplete)
             {
                 return;
             }
@@ -688,46 +984,75 @@ public sealed partial class NzConnection : DbConnection
                 connectTimeout = TimeSpan.FromSeconds(5);
             }
 
-            using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            connectCts.CancelAfter(connectTimeout);
+            // One deadline covers the dial, the write and reading the cancel
+            // socket to EOF, so no late cancel can leak into the next
+            // statement on this session. The dial targets the connected
+            // session endpoint rather than resolving the host name again
+            // (DNS may have changed since Open, and a second lookup can be
+            // slow or wrong).
+            using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadlineCts.CancelAfter(connectTimeout);
             using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             socket.NoDelay = true;
+
+            System.Net.IPEndPoint? remoteEndPoint = null;
             try
             {
-                await socket.ConnectAsync(host, port, connectCts.Token).ConfigureAwait(false);
+                remoteEndPoint = _socket?.RemoteEndPoint as System.Net.IPEndPoint;
+            }
+            catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+            {
+                remoteEndPoint = null;
+            }
+
+            bool connected = false;
+            try
+            {
+                if (remoteEndPoint is not null)
+                    await socket.ConnectAsync(remoteEndPoint, deadlineCts.Token).ConfigureAwait(false);
+                else
+                    await socket.ConnectAsync(host, port, deadlineCts.Token).ConfigureAwait(false);
+                connected = true;
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 throw new NetezzaException("Cancel request connection timeout");
             }
 
-            using var cancelStream = new NetworkStream(socket, ownsSocket: false);
-            Canceling.WriteCancelRequest(
-                cancelStream,
-                backendKey.BackendProcessId,
-                backendKey.BackendSecretKey);
-            await cancelStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            if (connected)
+            {
+                using var cancelStream = new NetworkStream(socket, ownsSocket: false);
+                Canceling.WriteCancelRequest(
+                    cancelStream,
+                    backendKey.BackendProcessId,
+                    backendKey.BackendSecretKey);
+                await cancelStream.FlushAsync(deadlineCts.Token).ConfigureAwait(false);
 
-            // The cancel acknowledgement is best effort: never let a silent
-            // backend block the caller for the whole connection timeout.
-            using var ackCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            ackCts.CancelAfter(TimeSpan.FromMilliseconds(ProtocolSyncTimeoutMs));
-            var acknowledgement = new byte[1];
-            try
-            {
-                await cancelStream.ReadAsync(acknowledgement, ackCts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                // Best effort only.
-            }
-            catch (IOException)
-            {
-                // The backend may close the cancel connection immediately.
+                // Read the cancel socket until the server closes it (as
+                // libpq does), bounded by the same deadline. Any failure
+                // here is best effort: the cancel request has been sent.
+                var acknowledgement = new byte[64];
+                try
+                {
+                    while (await cancelStream.ReadAsync(acknowledgement, deadlineCts.Token).ConfigureAwait(false) > 0)
+                    {
+                        // Discard until EOF or deadline.
+                    }
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    // Deadline expired while waiting for the server to close
+                    // the cancel socket; the request was already sent.
+                }
+                catch (Exception ex) when (ex is IOException or SocketException)
+                {
+                    // The backend may close the cancel connection abruptly.
+                }
             }
         }
         finally
         {
+            _cancelInProgress = false;
             _cancelGate.Release();
         }
     }
@@ -789,6 +1114,13 @@ public sealed partial class NzConnection : DbConnection
         if (!Execute(_nzCommand, $"SET CLIENT_VERSION = '{NzConnectionHelpers.NZPY_CLIENT_VERSION}'"))
             return false;
 
+        foreach (var (name, value) in _sessionSettings)
+        {
+            if (!Execute(_nzCommand, $"SET {name} = {NzParameter.ValueToSqlLiteral(value)}"))
+                return false;
+            _logger?.LogDebug("Applied session setting {SessionSetting}={SessionValue}", name, value);
+        }
+
 
         _nzCommand.CommandText = @"select ascii(' ') as space, encoding as ccsid from _v_database where objid = current_db";
         using var rdr2 = _nzCommand.ExecuteReader();
@@ -849,6 +1181,13 @@ public sealed partial class NzConnection : DbConnection
         if (!await ExecuteAsync(_nzCommand, $"SET CLIENT_VERSION = '{NzConnectionHelpers.NZPY_CLIENT_VERSION}'", cancellationToken).ConfigureAwait(false))
             return false;
 
+        foreach (var (name, value) in _sessionSettings)
+        {
+            if (!await ExecuteAsync(_nzCommand, $"SET {name} = {NzParameter.ValueToSqlLiteral(value)}", cancellationToken).ConfigureAwait(false))
+                return false;
+            _logger?.LogDebug("Applied session setting {SessionSetting}={SessionValue}", name, value);
+        }
+
         _nzCommand.CommandText = @"select ascii(' ') as space, encoding as ccsid from _v_database where objid = current_db";
         await using var rdr2 = await _nzCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await rdr2.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -884,6 +1223,45 @@ public sealed partial class NzConnection : DbConnection
     private string? _sslCerFilePath;
     private bool _rejectUnauthorized = true;
     private bool _verifyHostname = true;
+    private bool _requireForwardSecrecy;
+
+    internal bool RequireForwardSecrecyConfigured => _requireForwardSecrecy;
+
+    private string _localDataDir = string.Empty;
+    private bool _unloadOverwrite;
+    private bool _unloadTimestamp;
+    private string? _createdUnloadFile;
+
+    private bool _kerberosEnabled;
+    private string _kerberosUsername = string.Empty;
+    private string _kerberosPassword = string.Empty;
+    private string _kerberosDomain = string.Empty;
+    private ClientTypeId _announcedClientType = ClientTypeId.SqlDotnet;
+    private int? _lastKerberosAuthCode;
+
+    internal bool KerberosEnabledConfigured => _kerberosEnabled;
+    internal bool KerberosRequested => _kerberosEnabled || _kerberosUsername.Length > 0;
+    internal ClientTypeId AnnouncedClientType => _announcedClientType;
+
+    /// <summary>
+    /// The Kerberos authentication code the server offered for this session
+    /// (2 = KRB5 sendauth, 7 = GSS), or null when no Kerberos exchange ran.
+    /// </summary>
+    public int? LastKerberosAuthCode => _lastKerberosAuthCode;
+
+    // With Kerberos requested the session announces the ODBC client type
+    // (2), as every other Kerberos-capable driver does: only then does NPS
+    // run the KRB5 sendauth exchange whose AP-REP proves the server's
+    // identity. Other client types get the GSS exchange that NPS ends
+    // without an AP-REP.
+    internal ClientTypeId EffectiveClientType(ClientTypeId requested)
+        => KerberosRequested && requested == ClientTypeId.SqlDotnet
+            ? ClientTypeId.SqlOdbc
+            : requested;
+
+    internal string LocalDataDirConfigured => _localDataDir;
+    internal bool UnloadOverwriteConfigured => _unloadOverwrite;
+    internal bool UnloadTimestampConfigured => _unloadTimestamp;
     private CharEncoding _charVarcharEncoding = CharEncoding.Latin1;
     private Encoding _charVarcharEncodingImpl = Encoding.Latin1;
     private readonly ILoggerFactory? _loggerFactory;
@@ -946,13 +1324,39 @@ public sealed partial class NzConnection : DbConnection
         await base.DisposeAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Commits the current transaction, if one is open.</summary>
+    /// <summary>Commits the current transaction, if one is open. Committing an
+    /// aborted transaction sends ROLLBACK and throws SQLSTATE <c>40000</c>;
+    /// losing the connection during COMMIT throws <c>08007</c> (outcome
+    /// unknown: the COMMIT may have landed).</summary>
     public void Commit()
     {
         if (this.InTransaction)
         {
             using var lease = BeginOperation("commit");
-            Execute(this._nzCommand, "commit");
+            if (_txAborted)
+            {
+                Execute(this._nzCommand, "rollback");
+                InTransaction = false;
+                _txAborted = false;
+                SetState(ConnectionState.Open);
+                throw new NetezzaException(
+                    "Transaction was aborted and rolled back, not committed.",
+                    "40000");
+            }
+
+            try
+            {
+                Execute(this._nzCommand, "commit");
+            }
+            catch (Exception ex) when (IsProtocolTeardownException(ex) || IsBaseStreamNull || ex is IOException)
+            {
+                throw new NetezzaException(
+                    "Commit outcome unknown: the connection was lost during COMMIT. " +
+                    "The COMMIT may have landed; check the data before retrying the transaction.",
+                    "08007",
+                    ex);
+            }
+
             InTransaction = false;
             SetState(ConnectionState.Open);
         }
@@ -964,7 +1368,30 @@ public sealed partial class NzConnection : DbConnection
         if (this.InTransaction)
         {
             using var lease = BeginOperation("commit");
-            await ExecuteAsync(this._nzCommand, "commit", cancellationToken).ConfigureAwait(false);
+            if (_txAborted)
+            {
+                await ExecuteAsync(this._nzCommand, "rollback", cancellationToken).ConfigureAwait(false);
+                InTransaction = false;
+                _txAborted = false;
+                SetState(ConnectionState.Open);
+                throw new NetezzaException(
+                    "Transaction was aborted and rolled back, not committed.",
+                    "40000");
+            }
+
+            try
+            {
+                await ExecuteAsync(this._nzCommand, "commit", cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsProtocolTeardownException(ex) || IsBaseStreamNull || ex is IOException)
+            {
+                throw new NetezzaException(
+                    "Commit outcome unknown: the connection was lost during COMMIT. " +
+                    "The COMMIT may have landed; check the data before retrying the transaction.",
+                    "08007",
+                    ex);
+            }
+
             InTransaction = false;
             SetState(ConnectionState.Open);
         }
@@ -1354,14 +1781,18 @@ public sealed partial class NzConnection : DbConnection
                 "Netezza does not support nested transactions.");
         }
 
-        if (isolationLevel is not (IsolationLevel.Unspecified or IsolationLevel.ReadCommitted))
+        // NPS runs every transaction serializably, whatever level the caller
+        // asks for, so Serializable is the honest report; ReadCommitted and
+        // Unspecified map onto it (a stronger guarantee than requested).
+        if (isolationLevel is not (IsolationLevel.Unspecified or IsolationLevel.ReadCommitted or IsolationLevel.Serializable))
         {
             throw new NotSupportedException(
                 $"IsolationLevel.{isolationLevel} is not supported. " +
-                "Netezza transactions use READ COMMITTED isolation.");
+                "Netezza transactions run as Serializable; request Serializable, ReadCommitted or Unspecified.");
         }
 
         AutoCommit = false;
+        _txAborted = false;
         _nzCommand ??= (NzCommand)CreateCommand();
         using (var lease = BeginOperation("begin transaction"))
         {
@@ -1370,7 +1801,7 @@ public sealed partial class NzConnection : DbConnection
         InTransaction = true;
         SetState(ConnectionState.Open);
 
-        return new NzTransaction(this, IsolationLevel.ReadCommitted);
+        return new NzTransaction(this, IsolationLevel.Serializable);
     }
 
     /// <inheritdoc/>
@@ -1440,6 +1871,9 @@ public sealed partial class NzConnection : DbConnection
     /// <inheritdoc/>
     public override void Close()
     {
+        if (_holdsPoolSession && CaptureAndPushPooledSessionSync())
+            return;
+
         Interlocked.Exchange(ref _protocolReadUnavailable, 1);
         _commandInFlight = false;
         _messageInProgress = false;
@@ -1462,11 +1896,16 @@ public sealed partial class NzConnection : DbConnection
             ArrayPool<byte>.Shared.Return(_tmp_buffer);
             _tmp_buffer = [];
         }
+
+        ReleasePoolSlotIfHeld();
     }
 
     /// <inheritdoc/>
     public override async Task CloseAsync()
     {
+        if (_holdsPoolSession && await CaptureAndPushPooledSessionAsync().ConfigureAwait(false))
+            return;
+
         Interlocked.Exchange(ref _protocolReadUnavailable, 1);
         _commandInFlight = false;
         _messageInProgress = false;
@@ -1493,6 +1932,8 @@ public sealed partial class NzConnection : DbConnection
             ArrayPool<byte>.Shared.Return(_tmp_buffer);
             _tmp_buffer = [];
         }
+
+        ReleasePoolSlotIfHeld();
     }
 
     private NzCommand _nzCommand = null!;
@@ -1522,6 +1963,16 @@ public sealed partial class NzConnection : DbConnection
     {
         return (NzCommand)CreateDbCommand(sql);
     }
+
+    /// <inheritdoc/>
+    public override bool CanCreateBatch => true;
+
+    /// <inheritdoc/>
+    protected override DbBatch CreateDbBatch() => new NzBatch(this);
+
+    /// <summary>Creates an <see cref="NzBatch"/> bound to this connection. The batch
+    /// executes as one combined SQL text in a single round trip.</summary>
+    public new NzBatch CreateBatch() => new NzBatch(this);
 
     /// <summary>
     /// Creates a bulk-copy helper for inserting rows into a Netezza table.
@@ -1597,8 +2048,19 @@ public sealed partial class NzConnection : DbConnection
         {
             _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
         }
+
+        if (_poolingEnabled)
+        {
+            _activePoolKey = BuildPoolKey(clientVersionId, useBufferedStream, setSocketBufferSizes);
+            if (TryRentValidatedSync(_activePoolKey))
+                return;
+            ReservePoolSlotSync(GetPoolState(_activePoolKey));
+            _holdsPoolSession = true;
+        }
+
         _state = ConnectionState.Connecting;
         _stream = Initialize(_host, _port, useBufferedStream, setSocketBufferSizes);
+        _announcedClientType = EffectiveClientType(clientVersionId);
         Handshake handShake = new(
             _socket,
             _stream,
@@ -1608,10 +2070,24 @@ public sealed partial class NzConnection : DbConnection
             _rejectUnauthorized,
             _verifyHostname)
         {
-            NPSCLIENT_TYPE_PYTHON = clientVersionId,
-            SendClientOsUser = _sendClientOsUser
+            NPSCLIENT_TYPE_PYTHON = _announcedClientType,
+            SendClientOsUser = _sendClientOsUser,
+            RequireForwardSecrecy = _requireForwardSecrecy,
+            KerberosStrict = _kerberosEnabled,
+            KerberosUsername = _kerberosUsername.Length > 0 ? _kerberosUsername : null,
+            KerberosPassword = _kerberosPassword.Length > 0 ? _kerberosPassword : null,
+            KerberosDomain = _kerberosDomain.Length > 0 ? _kerberosDomain : null,
         };
-        Stream? response = handShake.Startup(_database, _securityLevel, _user, _password, null);
+        Stream? response;
+        try
+        {
+            response = handShake.Startup(_database, _securityLevel, _user, _password, null);
+        }
+        finally
+        {
+            _lastKerberosAuthCode = handShake.LastKerberosAuthCode;
+        }
+
         _backendKeyData = handShake.BackendKeyData;
         Interlocked.Increment(ref _sessionGeneration);
 
@@ -1639,6 +2115,7 @@ public sealed partial class NzConnection : DbConnection
         _commandNumber = 0;
 
         InTransaction = false;
+        ResetSessionStateTracking();
         _state = ConnectionState.Open;
         CreatedAt = DateTime.UtcNow;
     }
@@ -1680,8 +2157,19 @@ public sealed partial class NzConnection : DbConnection
         {
             _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
         }
+
+        if (_poolingEnabled)
+        {
+            _activePoolKey = BuildPoolKey(clientVersionId, useBufferedStream, setSocketBufferSizes);
+            if (await TryRentValidatedAsync(_activePoolKey, cancellationToken).ConfigureAwait(false))
+                return;
+            await ReservePoolSlotAsync(GetPoolState(_activePoolKey), cancellationToken).ConfigureAwait(false);
+            _holdsPoolSession = true;
+        }
+
         _state = ConnectionState.Connecting;
         _stream = await InitializeAsync(_host, _port, useBufferedStream, setSocketBufferSizes, cancellationToken).ConfigureAwait(false);
+        _announcedClientType = EffectiveClientType(clientVersionId);
         Handshake handShake = new(
             _socket,
             _stream,
@@ -1691,10 +2179,24 @@ public sealed partial class NzConnection : DbConnection
             _rejectUnauthorized,
             _verifyHostname)
         {
-            NPSCLIENT_TYPE_PYTHON = clientVersionId,
-            SendClientOsUser = _sendClientOsUser
+            NPSCLIENT_TYPE_PYTHON = _announcedClientType,
+            SendClientOsUser = _sendClientOsUser,
+            RequireForwardSecrecy = _requireForwardSecrecy,
+            KerberosStrict = _kerberosEnabled,
+            KerberosUsername = _kerberosUsername.Length > 0 ? _kerberosUsername : null,
+            KerberosPassword = _kerberosPassword.Length > 0 ? _kerberosPassword : null,
+            KerberosDomain = _kerberosDomain.Length > 0 ? _kerberosDomain : null,
         };
-        Stream? response = await handShake.StartupAsync(_database, _securityLevel, _user, _password, null, cancellationToken).ConfigureAwait(false);
+        Stream? response;
+        try
+        {
+            response = await handShake.StartupAsync(_database, _securityLevel, _user, _password, null, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _lastKerberosAuthCode = handShake.LastKerberosAuthCode;
+        }
+
         _backendKeyData = handShake.BackendKeyData;
         Interlocked.Increment(ref _sessionGeneration);
 
@@ -1722,6 +2224,7 @@ public sealed partial class NzConnection : DbConnection
         _commandNumber = 0;
 
         InTransaction = false;
+        ResetSessionStateTracking();
         _state = ConnectionState.Open;
         CreatedAt = DateTime.UtcNow;
     }

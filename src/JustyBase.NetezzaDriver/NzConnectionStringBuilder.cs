@@ -35,6 +35,7 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         Port = 5480;
         Timeout = 0;
         Pooling = true;
+        PoolTimeout = DefaultPoolTimeoutSeconds;
         MinPoolSize = 0;
         MaxPoolSize = 10;
         ConnectionIdleTimeout = 30;
@@ -42,6 +43,10 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         BulkInsert = true;
         ConnectionValidationInterval = DefaultConnectionValidationInterval;
         SendClientOsUser = true;
+        TcpKeepAlive = true;
+        TcpKeepAliveIdle = DefaultTcpKeepAliveIdleSeconds;
+        TcpKeepAliveInterval = DefaultTcpKeepAliveIntervalSeconds;
+        TcpKeepAliveCount = DefaultTcpKeepAliveCount;
     }
 
     /// <summary>
@@ -118,6 +123,20 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
     {
         get => GetInt("MinPoolSize", 0);
         set => this["MinPoolSize"] = value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Default seconds a transparent-pool <c>Open()</c> waits for a free session before failing.</summary>
+    public const int DefaultPoolTimeoutSeconds = 15;
+
+    /// <summary>
+    /// Seconds a transparent-pool <c>Open()</c> (see <see cref="Pooling"/> in a
+    /// connection string passed to <see cref="NzConnection"/>) waits for a
+    /// free pooled session when the pool is at <see cref="MaxPoolSize"/>.
+    /// </summary>
+    public int PoolTimeout
+    {
+        get => GetInt("PoolTimeout", DefaultPoolTimeoutSeconds);
+        set => this["PoolTimeout"] = value.ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>Gets or sets the maximum number of physical connections <see cref="NzConnectionPool"/> may hold.</summary>
@@ -276,6 +295,157 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         set => this["SendClientOsUser"] = value.ToString();
     }
 
+    /// <summary>Default seconds of silence before the first TCP keepalive probe.</summary>
+    public const int DefaultTcpKeepAliveIdleSeconds = 60;
+
+    /// <summary>Default seconds between TCP keepalive probes.</summary>
+    public const int DefaultTcpKeepAliveIntervalSeconds = 15;
+
+    /// <summary>Default number of unanswered TCP keepalive probes before the OS drops the connection.</summary>
+    public const int DefaultTcpKeepAliveCount = 4;
+
+    /// <summary>Whether TCP keepalive probes run on the session socket. Enabled by default so a dead peer is detected in about two minutes instead of the OS default of hours.</summary>
+    public bool TcpKeepAlive
+    {
+        get => GetBool("TcpKeepAlive", true);
+        set => this["TcpKeepAlive"] = value.ToString();
+    }
+
+    /// <summary>Seconds of connection silence before the first TCP keepalive probe (key <c>TcpKeepaliveIdle</c>).</summary>
+    public int TcpKeepAliveIdle
+    {
+        get => GetInt("TcpKeepAliveIdle", DefaultTcpKeepAliveIdleSeconds);
+        set => this["TcpKeepAliveIdle"] = value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Seconds between TCP keepalive probes (key <c>TcpKeepaliveInterval</c>).</summary>
+    public int TcpKeepAliveInterval
+    {
+        get => GetInt("TcpKeepAliveInterval", DefaultTcpKeepAliveIntervalSeconds);
+        set => this["TcpKeepAliveInterval"] = value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Unanswered TCP keepalive probes tolerated before the OS drops the connection (key <c>TcpKeepaliveCount</c>).</summary>
+    public int TcpKeepAliveCount
+    {
+        get => GetInt("TcpKeepAliveCount", DefaultTcpKeepAliveCount);
+        set => this["TcpKeepAliveCount"] = value.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Directory that confines local file I/O for external tables (unload
+    /// target files and load source/log files) to one directory tree. Empty
+    /// (default) means no confinement. A path escaping the directory is
+    /// refused before the file is opened.
+    /// </summary>
+    public string LocalDataDir
+    {
+        get => GetString("LocalDataDir", string.Empty);
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                Remove("LocalDataDir");
+            else
+                this["LocalDataDir"] = value;
+        }
+    }
+
+    /// <summary>
+    /// When true, an unload may replace an existing local target file.
+    /// Default false: the statement fails naming the file and the existing
+    /// file is left untouched. Symbolic links and reparse points are
+    /// refused regardless of this setting.
+    /// </summary>
+    public bool UnloadOverwrite
+    {
+        get => GetBool("UnloadOverwrite", false);
+        set => this["UnloadOverwrite"] = value.ToString();
+    }
+
+    /// <summary>
+    /// When true, an unload whose target file already exists writes to
+    /// <c>NAME.YYYYMMDD-HHMMSS</c> (then <c>.2</c>, <c>.3</c>, …) instead of
+    /// failing, with a warning. <see cref="UnloadOverwrite"/> wins when both
+    /// are set. Default false.
+    /// </summary>
+    public bool UnloadTimestamp
+    {
+        get => GetBool("UnloadTimestamp", false);
+        set => this["UnloadTimestamp"] = value.ToString();
+    }
+
+    /// <summary>
+    /// When true, a TLS session whose negotiated cipher suite provides no
+    /// forward secrecy (static RSA key exchange, as NPS 7.2 negotiates) is
+    /// refused before any credential is sent, and a cleartext session is
+    /// refused as well. Default false.
+    /// </summary>
+    public bool RequireForwardSecrecy
+    {
+        get => GetBool("RequireForwardSecrecy", false);
+        set => this["RequireForwardSecrecy"] = value.ToString();
+    }
+
+    /// <summary>
+    /// Requires Kerberos mutual authentication: the server must offer a
+    /// Kerberos exchange (sendauth code 2 or GSS code 7) and prove its
+    /// identity (verified AP-REP); a plaintext/password fallback or an
+    /// AUTH_OK without a Kerberos exchange is refused. Default false —
+    /// with false, an offered Kerberos exchange still runs with ambient
+    /// credentials, and a server that ends GSS without an AP-REP only
+    /// logs a warning.
+    /// </summary>
+    public bool Kerberos
+    {
+        get => GetBool("Kerberos", false);
+        set => this["Kerberos"] = value.ToString();
+    }
+
+    /// <summary>Explicit Kerberos principal for unattended use (for example
+    /// extracted from a keytab by the caller). Empty/unset uses the ambient
+    /// credentials: the OS ticket cache on Linux/macOS, the logged-on user's
+    /// LSA credentials on Windows. Setting it also announces the ODBC client
+    /// type, like <see cref="Kerberos"/>.</summary>
+    public string KerberosUsername
+    {
+        get => GetString("KerberosUsername", string.Empty);
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                Remove("KerberosUsername");
+            else
+                this["KerberosUsername"] = value;
+        }
+    }
+
+    /// <summary>Password for <see cref="KerberosUsername"/> (unattended use).
+    /// Not included in <see cref="SafeConnectionString"/>.</summary>
+    public string KerberosPassword
+    {
+        get => GetString("KerberosPassword", string.Empty);
+        set
+        {
+            if (value is null || value.Length == 0)
+                Remove("KerberosPassword");
+            else
+                this["KerberosPassword"] = value;
+        }
+    }
+
+    /// <summary>Realm/domain for <see cref="KerberosUsername"/> when the user
+    /// name does not imply it.</summary>
+    public string KerberosDomain
+    {
+        get => GetString("KerberosDomain", string.Empty);
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                Remove("KerberosDomain");
+            else
+                this["KerberosDomain"] = value;
+        }
+    }
+
     /// <summary>Gets the connection string with the password replaced by a fixed mask; safe to write to logs.</summary>
     public string SafeConnectionString => ToSafeString();
 
@@ -299,13 +469,27 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
             Pooling = Pooling,
             MinPoolSize = MinPoolSize,
             MaxPoolSize = MaxPoolSize,
+            PoolTimeout = PoolTimeout,
             ConnectionIdleTimeout = ConnectionIdleTimeout,
             ConnectionLifetime = ConnectionLifetime,
             BulkInsert = BulkInsert,
             ConnectionValidationInterval = ConnectionValidationInterval,
             CharVarcharEncoding = CharVarcharEncoding,
             SendClientOsUser = SendClientOsUser,
+            TcpKeepAlive = TcpKeepAlive,
+            TcpKeepAliveIdle = TcpKeepAliveIdle,
+            TcpKeepAliveInterval = TcpKeepAliveInterval,
+            TcpKeepAliveCount = TcpKeepAliveCount,
+            RequireForwardSecrecy = RequireForwardSecrecy,
+            UnloadOverwrite = UnloadOverwrite,
+            UnloadTimestamp = UnloadTimestamp,
+            Kerberos = Kerberos,
+            KerberosUsername = KerberosUsername,
+            KerberosDomain = KerberosDomain,
         };
+
+        if (!string.IsNullOrWhiteSpace(LocalDataDir))
+            safe.LocalDataDir = LocalDataDir;
 
         if (SslMode != SslMode.Prefer)
         {
@@ -324,6 +508,15 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         if (!RejectUnauthorized)
         {
             safe.RejectUnauthorized = false;
+        }
+
+        foreach (string key in Keys)
+        {
+            if (key.StartsWith("Session.", StringComparison.OrdinalIgnoreCase)
+                && TryGetValue(key, out var sessionValue))
+            {
+                safe[key] = sessionValue;
+            }
         }
 
         return safe.ConnectionString;

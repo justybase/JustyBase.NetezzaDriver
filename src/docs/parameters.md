@@ -63,15 +63,22 @@ positional parameters in a single command throws
 | `string` | `'escaped'` | Single quotes are doubled (`'` → `''`); other characters are sent verbatim. |
 | `char` | `'c'` | A single quote is doubled. |
 | `DateTime` | `'yyyy-MM-dd HH:mm:ss.ffffff'` | Invariant culture, six fractional digits. |
+| `DateTimeOffset` | `'yyyy-MM-dd HH:mm:ss.ffffff'` | Only a zero offset binds (as its UTC date-time). A non-zero offset throws `NotSupportedException` because Netezza `TIMESTAMP` has no time zone; bind `dto.UtcDateTime` instead. |
 | `DateOnly` | `'yyyy-MM-dd'` | Invariant culture. |
-| `TimeOnly` | `'HH:mm:ss'` | No fractional seconds. |
-| `TimeSpan` | `'hh:mm:ss'` | Days are dropped and sub-second precision is not emitted. For values of 24 hours or more, or for fractional seconds, format explicitly or use a SQL interval expression. |
+| `TimeOnly` | `'HH:mm:ss[.fffffff]'` | The fractional part is kept, with trailing zeros trimmed; omitted for whole seconds. |
+| `TimeSpan` | `'[-][d.]hh:mm:ss[.fffffff]'` | The sign, whole days and fractional seconds are all preserved. |
+| `BigInteger` | invariant integer text (unquoted) | Exact at any width. |
+| `SqlDecimal` (`System.Data.SqlTypes`) | invariant numeric text (unquoted) | Exact `NUMERIC(38)` values; `SqlDecimal.Null` binds as `NULL`. |
+| enum | its underlying numeric value | Invariant culture; the member name is never sent. |
 | `byte[]` | `x'hex'` | Lower-case hexadecimal. |
 | `Guid` | `'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'` | `D` format. |
-| any other object | escaped `ToString()` text | Uses the current culture. Prefer an explicit supported type. |
+| any other object | — | Throws `NotSupportedException`. Convert the value explicitly first. |
 
 String values are enclosed in single quotes and embedded single quotes are
 doubled. Other characters, including backslashes, are not rewritten.
+Rendering is always invariant-culture and uses one code path for command
+parameters, `NzBulkCopy`'s row-by-row fallback inserts and catalog literals,
+so the same value renders identically everywhere and under any thread culture.
 
 ## Using the ADO.NET standard API
 
@@ -93,6 +100,13 @@ command does **not** clear its `Parameters` collection: running the same command
 again reuses the same values. Call `cmd.Parameters.Clear()` (or replace the
 values) before reusing a command for a different statement or a different set of
 bindings.
+
+`cmd.Prepare()` performs the client-side work up front (there is no
+server-side prepare on this protocol): it parses and caches the parameter
+template, and refuses an empty `CommandText`, an unterminated string literal,
+quoted identifier, dollar-quoted string or block comment, a parameter value
+with no SQL literal, and a missing or closed connection. Parameter values may
+still be changed after `Prepare()`; they are re-rendered at execution.
 
 ## SQL parsing details
 

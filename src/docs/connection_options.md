@@ -19,14 +19,71 @@ other driver for its complete vocabulary; for example, Java also accepts
 |---|---:|---|
 | `Database` | none | Initial database. It may also be supplied to the constructor overload; most servers require one for normal use. |
 | `Port` | `5480` | SQL port. |
-| `Timeout` | `15` s | **Connect** timeout. Invalid or non-positive values fall back to 15 seconds. This is not the command timeout. |
+| `Timeout` | `15` s | **Connect** timeout. `0` keeps the 15-second default; a negative or non-numeric value is rejected. This is not the command timeout. |
 | `BulkInsert` | `true` | Enables the external-table path used by `NzBulkCopy`. `false` forces row-by-row inserts. |
 | `SslMode` | `prefer` | TLS policy: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`. |
 | `SslCertFilePath` | none | PEM bundle of trusted CA certificates. This is **not** a client certificate. Aliases: `SslCerFilePath`, `Ssl_Cert`, `SslCert`. |
 | `RejectUnauthorized` | `true`, except `require` where it defaults to `false` | Overrides certificate validation for `disable`, `prefer` and `require`. It cannot weaken `verify-ca` or `verify-full`. |
-| `CharVarcharEncoding` | `latin1` | Encoding of DBOS `CHAR`/`VARCHAR` values: `latin1` or `utf8`. |
+| `RequireForwardSecrecy` | `false` | Refuses TLS sessions negotiated with static RSA key exchange (no forward secrecy — NPS 7.2's mode) before any credential is sent, and refuses cleartext fallbacks as well. When false, such a session logs one warning per connection. |
+| `CharVarcharEncoding` | `latin1` | Encoding of DBOS `CHAR`/`VARCHAR` values: `latin1`, `latin9` (ISO-8859-15) or `utf8`. |
 | `SendClientOsUser` | `true` | Whether the local OS account is disclosed to the appliance (it surfaces as `_V_SESSION.CLIENT_OS_USERNAME`). Set `false` where the account name must not leave the machine. |
 | `SecurityLevel` | none | Legacy TLS spelling. It is mutually exclusive with `SslMode`. |
+| `TcpKeepAlive` | `true` | TCP keepalive probes on the session socket. |
+| `TcpKeepAliveIdle` (`TcpKeepaliveIdle`) | `60` s | Silence before the first keepalive probe. |
+| `TcpKeepAliveInterval` (`TcpKeepaliveInterval`) | `15` s | Seconds between keepalive probes. |
+| `TcpKeepAliveCount` (`TcpKeepaliveCount`) | `4` | Unanswered probes tolerated before the OS drops the connection. The count is parsed and round-trips; runtimes that expose no socket option for it keep the OS default for later probes. |
+
+## Strict validation
+
+Connection strings are validated when the `NzConnection` is constructed,
+before any network I/O:
+
+- an **unknown key** is rejected (the message names the key — never its
+  value — and suggests the closest known key for near-misses such as
+  `SecurtyLevel`);
+- a known key with a **malformed or out-of-range value** is rejected
+  (`Port` must be 1–65535, timeouts and pool sizes must be non-negative,
+  booleans must parse), instead of silently falling back to a default;
+- **conflicting aliases** (`User` vs `Username`, `Host` vs `Server`,
+  `Password` vs `Pwd`) with different values are rejected; equal values are
+  accepted. `SslMode` and `SecurityLevel` remain mutually exclusive.
+
+Custom keys can no longer be stashed on a connection string passed to
+`NzConnection` (the builder remains a plain `DbConnectionStringBuilder` for
+that purpose, but unknown keys then fail validation at connection creation).
+
+## Authentication and Kerberos
+
+Password authentication (the appliance's cleartext/MD5/SHA-256 exchanges)
+works as before and remains the default. Kerberos is supported for the
+server's KRB5 sendauth (code 2) and GSS (code 7) offers, built on the BCL
+`NegotiateAuthentication` (SSPI on Windows, GSSAPI on Linux/macOS — no
+native client library to install):
+
+| Key | Default | Description |
+|---|---:|---|
+| `Kerberos` | `false` | Strict mode: mutual authentication is required. A password fallback, an `AUTH_OK` without a Kerberos exchange, or a GSS exchange ending without a verified AP-REP is refused. |
+| `KerberosUsername` | none | Explicit principal for unattended use. Setting it (or `Kerberos=true`) also announces the ODBC client type. |
+| `KerberosPassword` | none | Password for `KerberosUsername`. Never included in `SafeConnectionString`. |
+| `KerberosDomain` | none | Realm/domain when the user name does not imply it. |
+
+With neither key set, an offered Kerberos exchange uses the **ambient**
+credentials — the OS ticket cache (`kinit`) on Linux/macOS, the logged-on
+user's LSA credentials on Windows — and a GSS exchange ending without an
+AP-REP only logs a warning. The exchange runs with synchronous I/O even
+under `OpenAsync` (one-time login cost).
+
+Kerberos needs the appliance **FQDN** as `Host` (the service principal is
+`netezza/<fqdn>`; an IP literal cannot match a KDC entry and the failure
+message says so). `connection.LastKerberosAuthCode` records which code the
+server offered (2 or 7). Because Kerberos sessions announce the ODBC
+client type, the driver rewrites `REMOTESOURCE 'jdbc'`/`'dotnet'` to
+`'odbc'` in outgoing SQL for such sessions (only the option value, only in
+statements containing `EXTERNAL`; literals/comments untouched) — including
+the internal statement used by `NzBulkCopy`.
+
+With `Kerberos=true` (or an explicit `KerberosUsername`) the `Password` key
+becomes optional.
 
 `SslMode` and `SecurityLevel` cannot appear in the same connection string. That
 is rejected instead of silently picking one policy.
@@ -37,22 +94,72 @@ Accepted aliases: `SslMode` / `Ssl_Mode`, `SecurityLevel` / `Security_Level`,
 `SendClientOsUser` / `Send_Client_Os_User` / `ClientOsUser` /
 `Client_Os_User`.
 
-## Pool sizing
+## Pooling
 
-These keys are consumed by `NzConnectionPool(NzConnectionStringBuilder)`.
-`NzConnection` accepts them for ADO.NET compatibility, but it does **not**
-create a pool and does not retain custom pool sizing in its `ConnectionString`;
-configure the builder or pool directly. The `Pooling` key is accepted but is
-not used to enable or disable the explicit pool.
+Two mechanisms exist. Transparent pooling is opt-in per connection string:
+with `Pooling=true`, `NzConnection.Open()` rents a validated session from a
+process-wide pool keyed by the full connection string (including
+`Session.*` settings) and physical-open parameters, and `Close()` returns
+it. Sessions are validated with `SELECT 1` on rent; failures are discarded
+and replaced. A session is closed physically — never pooled — when a
+statement may have changed it (fail-closed classification: `SET`, `RESET`,
+`CALL`, temp objects, `ALTER SESSION`, any unrecognised verb), when its
+transaction is aborted, when it is protocol-faulted, when a cancel is in
+flight, or when it is closed mid-statement. An open transaction is rolled
+back before a clean session is returned. After such a call (for example a
+procedure invoked from a query), set `connection.MarkSessionDirty()` to
+force the physical close. `NzConnection.ClearPool(connection)` closes the
+idle sessions for one connection string; `ClearAllPools()` closes all of
+them. After `Close()`, `Database`/`DataSource` keep their values.
+
+The explicit `NzConnectionPool` adds min-size maintenance, checkout
+validation intervals and background eviction. Its physical connections
+never join the transparent pool (the `Pooling` key is stripped from its
+template), and the same dirty-session rejection applies on return.
 
 | Canonical key | Default | Description |
 |---|---:|---|
-| `Pooling` | `true` | Accepted for compatibility; `NzConnection` does not pool. |
-| `MinPoolSize` | `0` | Minimum number of connections maintained by `NzConnectionPool`. |
-| `MaxPoolSize` | `10` | Maximum number of physical connections. |
-| `ConnectionIdleTimeout` | `30` s | Idle time after which the pool closes a connection. |
-| `ConnectionLifetime` | `0` (unlimited) | Maximum age of a pooled connection. |
-| `ConnectionValidationInterval` | `30` s | Validate a connection with `SELECT 1` when it has been idle for at least this long. `0` validates on every checkout. |
+| `Pooling` | off when absent | `true` enables transparent pooling for `NzConnection`. (The builder's shaping default is `true`, so a builder-produced string pools unless set to `false`.) |
+| `MinPoolSize` | `0` | Minimum idle connections maintained by `NzConnectionPool` (transparent pool: unused). |
+| `MaxPoolSize` | `10` | Maximum open sessions of one pool. |
+| `PoolTimeout` | `15` s | How long a transparent-pool `Open()` waits for a free session before failing. |
+| `ConnectionIdleTimeout` | `30` s | Idle time after which a pooled session is closed (explicit pool: eviction; transparent pool: pruned on rent/return). |
+| `ConnectionLifetime` | `0` (unlimited) | Maximum age of a pooled session. |
+| `ConnectionValidationInterval` | `30` s | Explicit pool: validate with `SELECT 1` when idle at least this long (`0` = every checkout). Transparent pool always validates on rent. |
+
+## Session settings (`Session.<name>`)
+
+Per-session settings can be baked into the connection string and are applied
+right after login (and therefore form part of the transparent-pool key):
+
+```
+Session.time_zone=Europe/Warsaw;Session.client_application_name=etl-nightly;Session.query_timeout=300
+```
+
+Supported names: `time_zone`, `client_application_name`,
+`client_workstation_name`, `client_user_id`, `client_accounting_string`,
+`priority`, `query_timeout`, `inlist_threshold`, `show_deleted_records`,
+`serializable`, `max_query_restarts`, `enable_hashjoin`, `enable_mergejoin`,
+`enable_nestloop`, `enable_seqscan`, `enable_jit_stats`, `enable_jit_join`,
+`enable_factrel_planner`, `factrel_size_threshold`. An unknown name is
+rejected at construction. Values are sent as string literals
+(`SET <name> = '<value>'`); a value cannot contain `;` unless quoted in the
+connection string.
+
+## External-table local files
+
+| Canonical key | Default | Description |
+|---|---:|---|
+| `LocalDataDir` | none | Confines unload targets, load sources and load log files to this directory tree; paths escaping it are refused before opening. With it set, server load logs (`.nzlog`/`.nzbad`) are written inside it instead of the server's log directory. |
+| `UnloadOverwrite` | `false` | Allow an unload to replace an existing local target file. Default: the statement fails naming the file and the file is untouched. |
+| `UnloadTimestamp` | `false` | On a taken unload name, write `NAME.YYYYMMDD-HHMMSS` (then `.2`/`.3`) with a warning instead of failing. `UnloadOverwrite` wins when both are set. |
+
+Symbolic links and reparse points are refused for unload targets, load
+sources and log files in all modes. Load `.nzlog`/`.nzbad`/`.nzstats` files
+are never overwritten: a taken name gets a `.2`/`.3` suffix with a warning.
+When an unload fails, a target file created exclusively by that statement
+is removed again (overwrite-mode targets, pre-existing files and log files
+are never removed).
 
 ## Examples
 

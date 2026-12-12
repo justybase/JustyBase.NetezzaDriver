@@ -186,6 +186,6 @@ public sealed class NzReplayServer : IAsyncDisposable
             try { await _acceptTask.ConfigureAwait(false); } catch { }
         }
 
-        try { await Task.WhenAll(clients).ConfigureAwait(false); } catch { }
+        try { await Task.WhenAll(clients).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
     }
 }

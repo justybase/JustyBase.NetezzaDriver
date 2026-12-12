@@ -2,7 +2,10 @@ using System.Collections;
 using System.Collections.ObjectModel;
 using System.Data;
 using System.Data.Common;
+using System.Data.SqlTypes;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -168,6 +171,13 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
             }
             return false;//final stop!
         }
+        catch (NetezzaException ex) when (ex.SqlState == "22021")
+        {
+            // Strict-decode failure: the rest of the answer was drained by
+            // the connection, so this reader is finished (errored).
+            _opened = false;
+            throw;
+        }
         catch (NetezzaException) when (TimedOut)
         {
             throw new NetezzaException("Command timeout");
@@ -244,6 +254,11 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
                     return Task.FromResult(result.Value);
                 }
             }
+            catch (NetezzaException ex) when (ex.SqlState == "22021")
+            {
+                _opened = false;
+                return Task.FromException<bool>(ex);
+            }
             catch (NetezzaException) when (TimedOut)
             {
                 return Task.FromException<bool>(new NetezzaException("Command timeout"));
@@ -290,6 +305,11 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             await _nzConnection.HandleUserCancellationAsync(_nzCommand).ConfigureAwait(false);
+            throw;
+        }
+        catch (NetezzaException ex) when (ex.SqlState == "22021")
+        {
+            _opened = false;
             throw;
         }
         catch (NetezzaException) when (TimedOut)
@@ -597,9 +617,172 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         ref readonly var rw = ref _nzCommand.GetValue(ordinal);
         if (rw.typeCode == TypeCodeEx.DBNull || rw.typeCode == TypeCodeEx.Empty)
             throw new InvalidCastException($"Cannot cast DBNull to decimal for column {ordinal}");
+        // Wide NUMERIC (precision 29-38) values are decoded as exact text so
+        // nothing is ever silently rounded. Reading one as decimal must fail
+        // loudly with the range SQLSTATE instead of returning a rounded
+        // value; use GetSqlDecimal, GetBigInteger or GetString for the exact
+        // value.
+        if (rw.typeCode == TypeCodeEx.String && IsNumericColumn(ordinal))
+        {
+            throw new NetezzaException(
+                $"Column {ordinal} holds a NUMERIC value that exceeds System.Decimal precision and cannot be read exactly as decimal; use GetSqlDecimal, GetBigInteger or GetString.",
+                "22003");
+        }
         if (rw.typeCode != TypeCodeEx.Decimal)
             throw new InvalidCastException($"Cannot cast column {ordinal} of type {rw.typeCode} to decimal");
         return rw.decimalValue;
+    }
+
+    /// <summary>
+    /// Reads a NUMERIC column exactly as <see cref="SqlDecimal"/>, including
+    /// precision 29–38 values that <see cref="decimal"/> cannot hold. A SQL
+    /// NULL yields <see cref="SqlDecimal.Null"/>, as in SqlClient.
+    /// </summary>
+    public SqlDecimal GetSqlDecimal(int ordinal)
+    {
+        ValidateOrdinal(ordinal);
+        ref readonly var rw = ref _nzCommand.GetValue(ordinal);
+        if (rw.typeCode == TypeCodeEx.DBNull || rw.typeCode == TypeCodeEx.Empty)
+            return SqlDecimal.Null;
+        return ToSqlDecimal(rw, ordinal);
+    }
+
+    /// <summary>
+    /// Reads an integral column exactly as <see cref="BigInteger"/>, for
+    /// NUMERIC values with no fraction that exceed <see cref="long"/> range.
+    /// </summary>
+    public BigInteger GetBigInteger(int ordinal)
+    {
+        ValidateOrdinal(ordinal);
+        ref readonly var rw = ref _nzCommand.GetValue(ordinal);
+        if (rw.typeCode == TypeCodeEx.DBNull || rw.typeCode == TypeCodeEx.Empty)
+            throw new InvalidCastException($"Cannot cast DBNull to BigInteger for column {ordinal}");
+        return ToBigInteger(rw, ordinal);
+    }
+
+    private bool IsNumericColumn(int ordinal)
+    {
+        uint oid = _nzCommand.NewPreparedStatement?.Description?[ordinal].TypeOID ?? 0;
+        // 1700 is the PostgreSQL NUMERIC OID used by RowDescriptionMessage;
+        // NzTypeNumeric (7) is the DBOS tuple type code for completeness.
+        return oid == 1700 || oid == NzConnection.NzTypeNumeric;
+    }
+
+    private static SqlDecimal ToSqlDecimal(in RowValue rw, int ordinal)
+    {
+        switch (rw.typeCode)
+        {
+            case TypeCodeEx.Decimal:
+                return new SqlDecimal(rw.decimalValue);
+            case TypeCodeEx.Int16:
+                return new SqlDecimal(rw.int16Value);
+            case TypeCodeEx.Int32:
+                return new SqlDecimal(rw.int32Value);
+            case TypeCodeEx.Int64:
+                return new SqlDecimal(rw.int64Value);
+            case TypeCodeEx.Single:
+                return new SqlDecimal(rw.singleValue);
+            case TypeCodeEx.Double:
+                return new SqlDecimal(rw.doubleValue);
+            case TypeCodeEx.String:
+                return ParseSqlDecimal(rw.stringValue, ordinal);
+            default:
+                throw new InvalidCastException($"Cannot cast column {ordinal} of type {rw.typeCode} to SqlDecimal");
+        }
+    }
+
+    private static SqlDecimal ParseSqlDecimal(string? text, int ordinal)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            throw new NetezzaException($"Column {ordinal} does not contain a valid number.", "22P02");
+
+        // SqlDecimal holds at most 38 significant digits; NPS NUMERIC(38)
+        // already guarantees that bound, but a computed text value might not.
+        int significantDigits = CountSignificantDigits(text);
+        if (significantDigits > 38)
+        {
+            throw new NetezzaException(
+                $"Column {ordinal} holds a number with more than 38 significant digits, outside NUMERIC(38) range.",
+                "22003");
+        }
+
+        try
+        {
+            return SqlDecimal.Parse(text.Trim());
+        }
+        catch (OverflowException ex)
+        {
+            throw new NetezzaException($"Column {ordinal} holds a number outside SqlDecimal range.", "22003", ex);
+        }
+        catch (FormatException ex)
+        {
+            throw new NetezzaException($"Column {ordinal} does not contain a valid number.", "22P02", ex);
+        }
+    }
+
+    private static BigInteger ToBigInteger(in RowValue rw, int ordinal)
+    {
+        switch (rw.typeCode)
+        {
+            case TypeCodeEx.Int16:
+                return new BigInteger(rw.int16Value);
+            case TypeCodeEx.Int32:
+                return new BigInteger(rw.int32Value);
+            case TypeCodeEx.Int64:
+                return new BigInteger(rw.int64Value);
+            case TypeCodeEx.UInt16:
+                return new BigInteger(rw.uint16Value);
+            case TypeCodeEx.UInt32:
+                return new BigInteger(rw.uint32Value);
+            case TypeCodeEx.UInt64:
+                return new BigInteger(rw.uint64Value);
+            case TypeCodeEx.Byte:
+                return new BigInteger(rw.byteValue);
+            case TypeCodeEx.SByte:
+                return new BigInteger(rw.sbyteValue);
+            case TypeCodeEx.Decimal:
+                return DemandIntegral(rw.decimalValue, ordinal);
+            case TypeCodeEx.String:
+                if (BigInteger.TryParse((rw.stringValue ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                    return parsed;
+                throw new NetezzaException(
+                    $"Column {ordinal} does not contain an integer value that BigInteger can read exactly (a fraction cannot be read as BigInteger; use GetSqlDecimal or GetString).",
+                    "22P02");
+            default:
+                throw new InvalidCastException($"Cannot cast column {ordinal} of type {rw.typeCode} to BigInteger");
+        }
+    }
+
+    private static BigInteger DemandIntegral(decimal value, int ordinal)
+    {
+        try
+        {
+            return (BigInteger)value;
+        }
+        catch (OverflowException ex)
+        {
+            throw new NetezzaException($"Column {ordinal} holds a fractional value that cannot be read as BigInteger; use GetSqlDecimal or GetDecimal.", "22P02", ex);
+        }
+    }
+
+    private static int CountSignificantDigits(string text)
+    {
+        int count = 0;
+        bool significant = false;
+        foreach (char c in text)
+        {
+            if (c is >= '1' and <= '9')
+            {
+                significant = true;
+                count++;
+            }
+            else if (c == '0' && significant)
+            {
+                count++;
+            }
+        }
+
+        return count;
     }
 
     /// <inheritdoc/>
@@ -1036,6 +1219,8 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         {
             if (rw.typeCode == TypeCodeEx.Decimal)
                 return Unsafe.As<decimal, T>(ref Unsafe.AsRef(in rw.decimalValue));
+            if (rw.typeCode == TypeCodeEx.String && IsNumericColumn(ordinal))
+                return (T)(object)GetDecimal(ordinal);
         }
         else if (typeof(T) == typeof(DateTime))
         {
@@ -1051,6 +1236,16 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         {
             if (rw.typeCode == TypeCodeEx.String)
                 return Unsafe.As<string, T>(ref Unsafe.AsRef(in rw.stringValue!));
+        }
+        else if (typeof(T) == typeof(SqlDecimal) || typeof(T) == typeof(SqlDecimal?))
+        {
+            // Exact NUMERIC(38) reading: wide values arrive as text, so the
+            // boxed-value fallback below could never produce SqlDecimal.
+            return (T)(object)ToSqlDecimal(rw, ordinal);
+        }
+        else if (typeof(T) == typeof(BigInteger) || typeof(T) == typeof(BigInteger?))
+        {
+            return (T)(object)ToBigInteger(rw, ordinal);
         }
 
         return (T)rw.GetValue();

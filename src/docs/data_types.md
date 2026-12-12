@@ -18,11 +18,25 @@ known at metadata time throws `InvalidCastException` with a hint to cast the
 column to `NUMERIC(38,s)`. Use `GetString` for exact wide values, or
 `GetFieldValue<string>` when the metadata advertises a string.
 
+Wide values can also be read exactly as richer numeric types:
+
+- `reader.GetSqlDecimal(ordinal)` / `GetFieldValue<SqlDecimal>(ordinal)` —
+  exact at up to 38 significant digits (a SQL `NULL` yields
+  `SqlDecimal.Null` from `GetSqlDecimal`).
+- `reader.GetBigInteger(ordinal)` / `GetFieldValue<BigInteger>(ordinal)` —
+  for integral values with no fraction.
+
+`GetDecimal` on a precision 29–38 value throws `NetezzaException` with
+SQLSTATE `22003` instead of returning a silently rounded `decimal`. Text that
+is not a number read through these accessors fails with SQLSTATE `22P02`;
+more than 38 significant digits fails with `22003`. `SqlDecimal` and
+`BigInteger` parameter values bind exactly (see [parameters.md](parameters.md)).
+
 ## Text
 
 | Netezza type | CLR type | Notes |
 |---|---|---|
-| `CHAR`, `VARCHAR` | `string` | DBOS decoding uses `CharVarcharEncoding`; DBOS `CHAR` blank padding is part of the value and is preserved verbatim. |
+| `CHAR`, `VARCHAR` | `string` | DBOS decoding uses `CharVarcharEncoding`; DBOS `CHAR` blank padding is part of the value and is preserved verbatim. With `CharVarcharEncoding=utf8`, invalid UTF‑8 bytes fail the statement with SQLSTATE `22021` naming the column (the rest of the answer is drained, so the connection and any open transaction stay usable) — a wrong value is never returned as U+FFFD, `NULL` or empty. |
 | `NCHAR`, `NVARCHAR` | `string` | Always UTF-8. |
 | `TEXT`, `NAME`, `CSTRING`, JSON/geometry | `string` | UTF-8 on the text protocol path. |
 | `VARBINARY`, `BYTEA` | `byte[]` | Binary copy of the value. |

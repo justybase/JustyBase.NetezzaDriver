@@ -187,14 +187,31 @@ public sealed partial class NzConnection
 
     private string GetStandardString(int curField, ReadOnlySpan<byte> spanData, Encoding encoding)
     {
-        var sp = _nzCommand?.GetColumnStringPool(curField);
-        if (UseStringPool && sp is not null)
+        try
         {
-            return sp.GetString(spanData, encoding);
+            var sp = _nzCommand?.GetColumnStringPool(curField);
+            if (UseStringPool && sp is not null)
+            {
+                return sp.GetString(spanData, encoding);
+            }
+            else
+            {
+                return encoding.GetString(spanData);
+            }
         }
-        else
+        catch (DecoderFallbackException ex)
         {
-            return encoding.GetString(spanData);
+            // Only the strict UTF-8 encoding can throw here (Latin-1/Latin-9
+            // map every byte). Never return U+FFFD, NULL or an empty string
+            // for such a value: fail the statement with 22021 naming the
+            // column. The caller drains the rest of the answer, so the
+            // connection (and any open transaction) stays usable.
+            string columnName = _nzCommand?.GetName(curField) ?? string.Empty;
+            string columnDisplay = columnName.Length > 0 ? $"'{columnName}'" : $"#{curField + 1}";
+            throw new NetezzaException(
+                $"Column {columnDisplay} contains bytes that are not valid UTF-8 for CharVarcharEncoding=utf8.",
+                "22021",
+                ex);
         }
     }
 
@@ -483,7 +500,11 @@ public sealed partial class NzConnection
                 case NzTypeJsonpath:
                     {
                         int cursize = BitConverter.ToUInt16(fieldDataP) - 2;
-                        string value = GetStandardString(curField, fieldDataP.Slice(2, cursize), _charVarcharEncodingImpl);
+                        // JSON family has no declared encoding on NPS 11.2:
+                        // UTF-8 when valid, Latin-9 otherwise (see DecodeJsonText).
+                        string value = fldtype is NzTypeJson or NzTypeJsonb or NzTypeJsonpath
+                            ? NzConnectionHelpers.DecodeJsonText(fieldDataP.Slice(2, cursize))
+                            : GetStandardString(curField, fieldDataP.Slice(2, cursize), _charVarcharEncodingImpl);
                         rowValue.typeCode = TypeCodeEx.String;
                         rowValue.stringValue = value;
                         if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(CultureInfo.InvariantCulture), value);
@@ -748,7 +769,10 @@ public sealed partial class NzConnection
             case NzTypeJsonpath:
                 {
                     int cursize = BitConverter.ToUInt16(fieldDataP) - 2;
-                    string value = GetStandardString(curField, fieldDataP.Slice(2, cursize), _charVarcharEncodingImpl);
+                    // JSON family: UTF-8 when valid, Latin-9 otherwise (see DecodeJsonText).
+                    string value = fldtype is NzTypeJson or NzTypeJsonb or NzTypeJsonpath
+                        ? NzConnectionHelpers.DecodeJsonText(fieldDataP.Slice(2, cursize))
+                        : GetStandardString(curField, fieldDataP.Slice(2, cursize), _charVarcharEncodingImpl);
                     rowValue.typeCode = TypeCodeEx.String;
                     rowValue.stringValue = value;
                     if (logDebug) _logger?.LogDebug("field={Field}, datatype={Datatype}, value={Value}", curField + 1, fldtype.ToString(CultureInfo.InvariantCulture), value);
@@ -1267,6 +1291,7 @@ public sealed partial class NzConnection
         if (_commandsWithCount.Contains(command))
         {
             int rowCount = int.Parse(values[^1], CultureInfo.InvariantCulture);
+            nzCommand._executedTags.Add((command, rowCount));
             if (nzCommand._recordsAffected == -1)
             {
                 nzCommand._recordsAffected = rowCount;
@@ -1276,6 +1301,12 @@ public sealed partial class NzConnection
                 nzCommand._recordsAffected += rowCount;
             }
         }
+        else
+        {
+            nzCommand._executedTags.Add((command, null));
+        }
+
+        OnCommandCompleteTag(command);
 
         //if (command == "ALTER" || command == "CREATE")
         //{

@@ -237,10 +237,32 @@ var ddl = await meta.GetTableDdlAsync("DIMDATE", "ADMIN");
 Console.WriteLine(ddl);
 ```
 
+## Standard `GetSchema()` collections
+
+For tools that speak the plain ADO.NET contract, `NzConnection` also
+implements `DbConnection.GetSchema()` over the same catalog:
+`MetaDataCollections`, `Restrictions`, `DataSourceInformation`,
+`Databases`, `Schemas`, `Tables`, `Views`, `Columns`, `Procedures`,
+`Synonyms`, `Sequences`, `PrimaryKeys`, `UniqueKeys`, `ForeignKeys` and
+`ReferencingKeys`. Restrictions follow each collection's row in the
+`Restrictions` collection (for example `Tables` takes
+`[database, schema, table_name, table_type]`; `Columns` and the key
+collections take `[database, schema, relation]` with exact schema/relation
+names). A `database` restriction naming another database yields an empty
+table — catalog views cover the current database only. The three standard
+collections work on a closed connection; catalog collections require an
+open one. A failed catalog read throws; it never returns a partial table.
+
+```csharp
+DataTable tables = connection.GetSchema("Tables", [null, "ADMIN", "SALES%"]);
+DataTable columns = connection.GetSchema("Columns", [null, "ADMIN", "SALES_2026"]);
+```
+
 ## Notes
 
-- All methods are async-only. Prefer calling them from async code; there is no
-  synchronous wrapper and no `CancellationToken` parameter yet.
+- The typed `Meta` methods are async-only. Prefer calling them from async code; there is no
+  synchronous wrapper and no `CancellationToken` parameter yet. (The
+  synchronous `GetSchema()` collections above are the exception.)
 - Each call uses `NzConnection.CreateCommand` internally and therefore follows
   the connection's command timeout, transaction state and one-operation rule.
 - The underlying queries target Netezza system views (`_v_database`,
