@@ -28,7 +28,9 @@ public class CommandAbortTest
     {
         using var untrustedCertificate = TemporaryCertificateFile.Create();
         using NzConnection connection = new NzConnection(Config.UserName, Config.Password, Config.Host, Config.DbName, securityLevel: SecurityLevelCode.OnlySecuredSession, sslCerFilePath: untrustedCertificate.Path, loggerFactory: new NullLoggerFactory());
-        Assert.Throws<AuthenticationException>(() => connection.Open());
+        NetezzaException error = Assert.Throws<NetezzaException>(() => connection.Open());
+        Assert.Contains("TLS certificate validation failed", error.Message, StringComparison.Ordinal);
+        Assert.IsType<AuthenticationException>(error.InnerException);
     }
 
     private async Task AbortTestHelper(NzConnection connection)

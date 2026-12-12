@@ -13,11 +13,13 @@ public class SslTest
         using var untrustedCertificate = TemporaryCertificateFile.Create();
         using NzConnection connection = new NzConnection(Config.UserName, Config.Password, Config.Host, Config.DbName,
             securityLevel: SecurityLevelCode.OnlySecuredSession, sslCerFilePath: untrustedCertificate.Path);
-        Assert.Throws<AuthenticationException>(() =>
+        NetezzaException error = Assert.Throws<NetezzaException>(() =>
         {
             connection.Open();
             using var command = connection.CreateCommand();
         });
+        Assert.Contains("TLS certificate validation failed", error.Message, StringComparison.Ordinal);
+        Assert.IsType<AuthenticationException>(error.InnerException);
     }
 
     [Fact]
@@ -27,11 +29,13 @@ public class SslTest
         using NzConnection connection = new NzConnection(Config.UserName, Config.Password, Config.Host, Config.DbName,
             securityLevel: SecurityLevelCode.OnlySecuredSession, sslCerFilePath: untrustedCertificate.Path, loggerFactory: new NullLoggerFactory());
         // Logger presence must not bypass TLS certificate validation.
-        Assert.Throws<AuthenticationException>(() =>
+        NetezzaException error = Assert.Throws<NetezzaException>(() =>
         {
             connection.Open();
             using var command = connection.CreateCommand();
         });
+        Assert.Contains("TLS certificate validation failed", error.Message, StringComparison.Ordinal);
+        Assert.IsType<AuthenticationException>(error.InnerException);
     }
 }
 

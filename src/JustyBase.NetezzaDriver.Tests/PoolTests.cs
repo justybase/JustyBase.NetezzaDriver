@@ -118,6 +118,34 @@ public class PoolTests : IAsyncLifetime
 public class PoolUnitTests
 {
     [Fact]
+    public void CredentialConstructor_DoesNotEnablePooling()
+    {
+        // Hosts (Avalonia/desktop) create connections from credentials, not
+        // connection strings; they rely on the previous non-pooled session
+        // semantics (one physical session per DbConnection).
+        using var connection = new NzConnection("u", "p", "127.0.0.1", "JUST_DATA");
+        Assert.False(connection.PoolingEnabled);
+    }
+
+    [Fact]
+    public void ConnectionStringConstructor_WithoutPoolingKey_KeepsPoolingOff()
+    {
+        // Transparent pooling is opt-in (documented): a plain connection
+        // string must keep one physical session per DbConnection.
+        using var connection = new NzConnection(
+            "Host=127.0.0.1;Database=JUST_DATA;User=u;Password=p");
+        Assert.False(connection.PoolingEnabled);
+    }
+
+    [Fact]
+    public void ConnectionStringConstructor_ExplicitPooling_EnablesPooling()
+    {
+        using var connection = new NzConnection(
+            "Host=127.0.0.1;Database=JUST_DATA;User=u;Password=p;Pooling=true");
+        Assert.True(connection.PoolingEnabled);
+    }
+
+    [Fact]
     public void NzConnectionStringBuilder_PoolingDefaults()
     {
         var builder = new NzConnectionStringBuilder

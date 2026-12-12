@@ -32,15 +32,18 @@ public class TransactionTests
 
         command.CommandText = "SELECT * FROM T2";
         Assert.Throws<NetezzaException>(() => command.ExecuteNonQuery());
-        try
-        {
-            command.CommandText = "SELECT * FROM T5";
-            command.ExecuteNonQuery();
-        }
-        catch (Exception ex)
-        {
-            Assert.Fail($"Expected no exception, but got: {ex.Message}");
-        }
+
+        // 1.13.0 aborted-transaction tracking (documented): the failed
+        // implicit transaction refuses further statements with SQLSTATE 25P02
+        // until ROLLBACK, like PostgreSQL. Previously the driver sent the next
+        // statement to the server without tracking the aborted state.
+        command.CommandText = "SELECT * FROM T5";
+        NetezzaException aborted = Assert.Throws<NetezzaException>(() => command.ExecuteNonQuery());
+        Assert.Equal("25P02", aborted.SqlState);
+
+        connection.Rollback();
+        command.CommandText = "SELECT * FROM T5";
+        command.ExecuteNonQuery();
 
     }
 

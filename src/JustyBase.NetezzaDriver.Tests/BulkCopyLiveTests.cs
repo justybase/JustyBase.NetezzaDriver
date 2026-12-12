@@ -59,7 +59,7 @@ public sealed class BulkCopyLiveTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task BulkCopyHandlesLargeRowsAndFallsBackForUnsupportedValues()
+    public async Task BulkCopyHandlesLargeRowsAndRejectsUnsupportedValues()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using var connection = NewConnection();
@@ -87,23 +87,15 @@ public sealed class BulkCopyLiveTests
             await createFallback.ExecuteNonQueryAsync(cancellationToken);
         }
 
+        // 1.13.0 breaking change (documented): unsupported value types are
+        // rejected with a clear error instead of a culture-sensitive ToString()
+        // literal. The row-by-row fallback with supported values is covered by
+        // BulkInsertFalseUsesTheRowByRowFallback.
         var fallback = connection.CreateBulkCopy();
         fallback.DestinationTableName = "CS_BULK_COPY_FALLBACK";
-        int fallbackCount = fallback.WriteToServer(
-        [
-            [1, new FallbackText("first")],
-            [2, new FallbackText("second")]
-        ]);
-        Assert.Equal(2, fallbackCount);
-
-        await using var select = connection.CreateCommand(
-            "SELECT TXT FROM CS_BULK_COPY_FALLBACK ORDER BY ID");
-        await using var values = await select.ExecuteReaderAsync(cancellationToken);
-        Assert.True(await values.ReadAsync(cancellationToken));
-        Assert.Equal("first", values.GetString(0));
-        Assert.True(await values.ReadAsync(cancellationToken));
-        Assert.Equal("second", values.GetString(0));
-        Assert.False(await values.ReadAsync(cancellationToken));
+        NotSupportedException unsupported = Assert.Throws<NotSupportedException>(() =>
+            fallback.WriteToServer([[1, new FallbackText("first")]]));
+        Assert.Contains("cannot be converted to a SQL literal", unsupported.Message, StringComparison.Ordinal);
     }
 
     [Fact(Timeout = 60000)]
