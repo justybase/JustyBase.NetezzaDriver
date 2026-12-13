@@ -14,6 +14,17 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
   imports). Device paths now bypass the file-system containment and
   link/reparse checks (they are not file-system entries).
 
+### Tests
+
+- Regression coverage for named-pipe paths: device paths are recognized,
+  `LocalDataDir` leaves them untouched, and the reparse probe no longer
+  consumes the only pipe instance.
+- Live integration tests aligned with the 1.13.0 contracts: TLS certificate
+  failures surface as `NetezzaException` wrapping `AuthenticationException`,
+  unsupported bulk-copy values are rejected, aborted transactions refuse
+  statements with `25P02` until `ROLLBACK`, and pooling stays opt-in for the
+  credential and plain connection-string constructors.
+
 ## 1.13.0
 
 Inspired by the SmartWire pure .NET driver's ADO.NET surface and
