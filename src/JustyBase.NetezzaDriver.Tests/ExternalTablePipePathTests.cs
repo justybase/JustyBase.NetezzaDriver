@@ -16,7 +16,7 @@ public sealed class ExternalTablePipePathTests
     public void DevicePaths_AreRecognized()
     {
         Assert.True(NzConnection.IsDevicePath(@"\\.\pipe\JDE_probe"));
-        Assert.True(NzConnection.IsDevicePath(@"\\.\pipe\JDE_probe"));
+        Assert.True(NzConnection.IsDevicePath(@"\\.\COM1"));
         Assert.False(NzConnection.IsDevicePath(@"C:\data\file.csv"));
         Assert.False(NzConnection.IsDevicePath(@"\\server\share\file.csv"));
     }
