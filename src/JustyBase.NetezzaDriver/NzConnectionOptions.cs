@@ -11,6 +11,8 @@ internal static class NzOptionParser
     internal static readonly string[] SecurityLevelKeys = ["SecurityLevel", "Security_Level"];
     internal static readonly string[] SslCertificateKeys =
         ["SslCertFilePath", "SslCerFilePath", "Ssl_Cert", "SslCert"];
+    internal static readonly string[] SslTargetHostKeys =
+        ["SslTargetHost", "Ssl_Target_Host", "TlsTargetHost", "Tls_Target_Host"];
     internal static readonly string[] RejectUnauthorizedKeys =
         ["RejectUnauthorized", "Reject_Unauthorized"];
     internal static readonly string[] CharVarcharEncodingKeys =
@@ -151,6 +153,7 @@ internal sealed record NzConnectionSettings(
     SslMode? SslMode,
     SecurityLevelCode? SecurityLevel,
     string? SslCertFilePath,
+    string? SslTargetHost,
     bool? RejectUnauthorized,
     CharEncoding CharVarcharEncoding,
     bool SendClientOsUser,

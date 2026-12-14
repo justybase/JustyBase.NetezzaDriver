@@ -23,6 +23,7 @@ other driver for its complete vocabulary; for example, Java also accepts
 | `BulkInsert` | `true` | Enables the external-table path used by `NzBulkCopy`. `false` forces row-by-row inserts. |
 | `SslMode` | `prefer` | TLS policy: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`. |
 | `SslCertFilePath` | none | PEM bundle of trusted CA certificates. This is **not** a client certificate. Aliases: `SslCerFilePath`, `Ssl_Cert`, `SslCert`. |
+| `SslTargetHost` | none (the dialed `Host`) | Host name used for TLS server-name indication and matched against the server certificate when the host name is verified, instead of the dialed `Host`. For connections that dial a different address than the certificate names — an SSH tunnel on loopback, a proxy, a port forward. It changes nothing else: TCP dialing and the Kerberos service principal still use `Host`. Aliases: `Ssl_Target_Host`, `TlsTargetHost`, `Tls_Target_Host`. |
 | `RejectUnauthorized` | `true`, except `require` where it defaults to `false` | Overrides certificate validation for `disable`, `prefer` and `require`. It cannot weaken `verify-ca` or `verify-full`. |
 | `RequireForwardSecrecy` | `false` | Refuses TLS sessions negotiated with static RSA key exchange (no forward secrecy — NPS 7.2's mode) before any credential is sent, and refuses cleartext fallbacks as well. When false, such a session logs one warning per connection. |
 | `CharVarcharEncoding` | `latin1` | Encoding of DBOS `CHAR`/`VARCHAR` values: `latin1`, `latin9` (ISO-8859-15) or `utf8`. |
@@ -89,10 +90,15 @@ becomes optional.
 is rejected instead of silently picking one policy.
 
 Accepted aliases: `SslMode` / `Ssl_Mode`, `SecurityLevel` / `Security_Level`,
+`SslTargetHost` / `Ssl_Target_Host` / `TlsTargetHost` / `Tls_Target_Host`,
 `RejectUnauthorized` / `Reject_Unauthorized`, `CharVarcharEncoding` /
 `CharVarCharEncoding` / `Char_Varchar_Encoding` / `CharVarEncoding`, and
 `SendClientOsUser` / `Send_Client_Os_User` / `ClientOsUser` /
 `Client_Os_User`.
+
+`SslTargetHost` is currently recognized by this .NET driver only. The other
+JustyBase drivers reject unknown keys, so a connection string using it is
+not portable to them yet.
 
 ## Pooling
 
@@ -172,6 +178,13 @@ new NzConnection(
     "Host=nps.example.com;Database=ANALYTICS;User=etl;Password=secret;" +
     "SslMode=verify-full;SslCertFilePath=/etc/pki/netezza-ca.pem;" +
     "CharVarcharEncoding=utf8");
+
+// Through a loopback SSH tunnel: dial 127.0.0.1, but verify the certificate
+// against the appliance's real host name.
+new NzConnection(
+    "Host=127.0.0.1;Port=5648;Database=ANALYTICS;User=etl;Password=secret;" +
+    "SslMode=verify-full;SslCertFilePath=/etc/pki/netezza-ca.pem;" +
+    "SslTargetHost=nps.example.com");
 
 // Builder
 var builder = new NzConnectionStringBuilder

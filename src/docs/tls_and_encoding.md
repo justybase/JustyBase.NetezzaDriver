@@ -60,7 +60,21 @@ not silently downgrade an explicitly strict policy.
   the SSL request packet.
 - Host-name validation uses the host from the connection string. For
   `verify-full`, connect with the certificate's DNS name rather than an IP
-  alias.
+  alias. When the dialed address is not the name the certificate carries —
+  a loopback SSH tunnel, a proxy, a port forward — set `SslTargetHost` to
+  the certificate's host name instead: it is the name presented for TLS
+  server-name indication and matched against the certificate, while TCP
+  still dials `Host`. Without `SslTargetHost` the dialed `Host` is used, as
+  before. An IP-literal target sends no SNI (per the TLS specification) but
+  is still matched against IP SANs on the certificate. `SslTargetHost` does
+  not change the Kerberos service principal, which always uses `Host`.
+
+```csharp
+using var tunnelled = new NzConnection(
+    "Host=127.0.0.1;Port=5648;Database=ANALYTICS;User=etl;Password=secret;" +
+    "SslMode=verify-full;SslCertFilePath=/etc/pki/netezza-ca.pem;" +
+    "SslTargetHost=nps.example.com");
+```
 - Legacy `SecurityLevel` values remain supported; `SecurityLevel` and
   `SslMode` are mutually exclusive in one connection string.
 - On Linux the driver offers its own cipher-suite list (TLS 1.3 and
@@ -120,7 +134,8 @@ other drivers.
 The unit suite contains an in-process TLS server with a generated private CA.
 It verifies that `require` accepts a self-signed server, `verify-ca` trusts only
 the configured CA and ignores the host name, `verify-full` accepts a matching
-host and rejects a mismatch, and an untrusted certificate is refused.
+host and rejects a mismatch — including the tunnel case, where the dialed
+host differs from `SslTargetHost` — and an untrusted certificate is refused.
 
 These tests exercise the real `SslStream` handshake without an appliance. A live
 appliance is still required to validate production certificates, intermediate

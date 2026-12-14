@@ -106,6 +106,53 @@ public sealed class TlsHandshakeTests
     }
 
     [Fact]
+    public async Task VerifyFull_AcceptsCertificateNamedForTheTlsTargetHostThroughADifferentDialHost()
+    {
+        using var material = TlsTestCertificate.Create();
+        await using var server = StartServer(material.ServerCertificate);
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, server.Port);
+        var handshake = new Handshake(
+            client.Client,
+            client.GetStream(),
+            "127.0.0.1", // dialed loopback, as through an SSH tunnel
+            material.CaPath,
+            loggerFactory: null,
+            rejectUnauthorized: true,
+            verifyHostname: true,
+            sslTargetHost: "localhost"); // certificate is CN=localhost
+
+        Stream? stream = handshake.Startup(
+            "db", SecurityLevelCode.OnlySecuredSession, "u", "p", pgOptions: null);
+
+        Assert.NotNull(stream);
+        stream.Dispose();
+    }
+
+    [Fact]
+    public async Task VerifyFull_RejectsCertificateThatDoesNotNameTheTlsTargetHost()
+    {
+        using var material = TlsTestCertificate.Create();
+        await using var server = StartServer(material.ServerCertificate);
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, server.Port);
+        var handshake = new Handshake(
+            client.Client,
+            client.GetStream(),
+            "localhost", // dial host matches the certificate...
+            material.CaPath,
+            loggerFactory: null,
+            rejectUnauthorized: true,
+            verifyHostname: true,
+            sslTargetHost: "wrong.example"); // ...but the configured target does not
+
+        Assert.ThrowsAny<Exception>(() => handshake.Startup(
+            "db", SecurityLevelCode.OnlySecuredSession, "u", "p", pgOptions: null));
+    }
+
+    [Fact]
     public async Task VerifyCa_RejectsCertificateWithoutServerAuthEku()
     {
         using var material = TlsTestCertificate.Create(serverAuthEku: false);

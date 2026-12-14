@@ -328,6 +328,7 @@ public sealed partial class NzConnection : DbConnection
         _sslCerFilePath = string.IsNullOrWhiteSpace(parameters.SslCertFilePath)
             ? fallbackCertificatePath
             : parameters.SslCertFilePath;
+        _sslTargetHost = parameters.SslTargetHost;
         _charVarcharEncoding = parameters.CharVarcharEncoding;
         _charVarcharEncodingImpl = NzOptionParser.ToEncoding(_charVarcharEncoding);
 
@@ -525,6 +526,13 @@ public sealed partial class NzConnection : DbConnection
                 ? rawSslCertFilePath
                 : null;
 
+        string? sslTargetHost = TryGetOption(
+            builder,
+            NzOptionParser.SslTargetHostKeys,
+            out string rawSslTargetHost)
+                ? ParseSslTargetHost(rawSslTargetHost)
+                : null;
+
         return new NzConnectionSettings(
             builder.UserName,
             builder.Password,
@@ -541,6 +549,7 @@ public sealed partial class NzConnection : DbConnection
             sslMode,
             securityLevel,
             sslCertFilePath,
+            sslTargetHost,
             rejectUnauthorized,
             charVarcharEncoding,
             sendClientOsUser,
@@ -605,6 +614,7 @@ public sealed partial class NzConnection : DbConnection
         "sslmode", "ssl_mode", "securitylevel", "security_level", "requireforwardsecrecy",
         "kerberos", "kerberosusername", "kerberospassword", "kerberosdomain",
         "sslcertfilepath", "sslcerfilepath", "ssl_cert", "sslcert",
+        "ssltargethost", "ssl_target_host", "tlstargethost", "tls_target_host",
         "rejectunauthorized", "reject_unauthorized",
         "charvarcharencoding", "char_varchar_encoding", "charvarcharencoding", "charvarencoding",
         "sendclientosuser", "send_client_os_user", "clientosuser", "client_os_user",
@@ -616,7 +626,7 @@ public sealed partial class NzConnection : DbConnection
         "MinPoolSize", "MaxPoolSize", "PoolTimeout", "ConnectionIdleTimeout", "ConnectionLifetime",
         "ConnectionValidationInterval", "BulkInsert", "LocalDataDir", "UnloadOverwrite", "UnloadTimestamp", "TcpKeepAlive",
         "TcpKeepAliveIdle", "TcpKeepAliveInterval", "TcpKeepAliveCount",
-        "SslMode", "SecurityLevel", "RequireForwardSecrecy", "SslCertFilePath", "RejectUnauthorized",
+        "SslMode", "SecurityLevel", "RequireForwardSecrecy", "SslCertFilePath", "SslTargetHost", "RejectUnauthorized",
         "CharVarcharEncoding", "SendClientOsUser",
         "Kerberos", "KerberosUsername", "KerberosPassword", "KerberosDomain",
     ];
@@ -739,6 +749,23 @@ public sealed partial class NzConnection : DbConnection
             "false" or "0" or "no" or "off" => false,
             _ => throw new NetezzaException($"Invalid {key}. Expected true or false."),
         };
+    }
+
+    private static string? ParseSslTargetHost(string raw)
+    {
+        string trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+            return null;
+
+        // A host name or IP literal only: an embedded space is a mistyped or
+        // pasted-together value, never a name a certificate could carry.
+        if (trimmed.Any(static c => char.IsWhiteSpace(c) || char.IsControl(c)))
+        {
+            throw new NetezzaException(
+                "Invalid SslTargetHost. Expected a host name or IP address without whitespace.");
+        }
+
+        return trimmed;
     }
 
     private static bool TryGetOption(
@@ -1221,6 +1248,7 @@ public sealed partial class NzConnection : DbConnection
     private SecurityLevelCode _securityLevel = SecurityLevelCode.PreferredUnsecured;
     private SslMode? _sslMode;
     private string? _sslCerFilePath;
+    private string? _sslTargetHost;
     private bool _rejectUnauthorized = true;
     private bool _verifyHostname = true;
     private bool _requireForwardSecrecy;
@@ -1272,6 +1300,7 @@ public sealed partial class NzConnection : DbConnection
     internal bool VerifyHostname => _verifyHostname;
     internal CharEncoding CharVarcharEncoding => _charVarcharEncoding;
     internal string? SslCertFilePath => _sslCerFilePath;
+    internal string? SslTargetHost => _sslTargetHost;
 
     /// <summary>
     /// Whether the local operating-system account is disclosed to the appliance
@@ -2068,7 +2097,8 @@ public sealed partial class NzConnection : DbConnection
             _sslCerFilePath,
             _loggerFactory,
             _rejectUnauthorized,
-            _verifyHostname)
+            _verifyHostname,
+            _sslTargetHost)
         {
             NPSCLIENT_TYPE_PYTHON = _announcedClientType,
             SendClientOsUser = _sendClientOsUser,
@@ -2177,7 +2207,8 @@ public sealed partial class NzConnection : DbConnection
             _sslCerFilePath,
             _loggerFactory,
             _rejectUnauthorized,
-            _verifyHostname)
+            _verifyHostname,
+            _sslTargetHost)
         {
             NPSCLIENT_TYPE_PYTHON = _announcedClientType,
             SendClientOsUser = _sendClientOsUser,

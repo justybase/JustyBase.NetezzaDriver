@@ -308,6 +308,7 @@ public sealed partial class NzConnection
         _sslMode = null;
         _securityLevel = SecurityLevelCode.PreferredUnsecured;
         _sslCerFilePath = null;
+        _sslTargetHost = null;
         _rejectUnauthorized = true;
         _verifyHostname = false;
         _charVarcharEncoding = CharEncoding.Latin1;
@@ -367,6 +368,11 @@ public sealed partial class NzConnection
         if (!string.IsNullOrWhiteSpace(_sslCerFilePath))
         {
             builder.SslCertFilePath = _sslCerFilePath;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_sslTargetHost))
+        {
+            builder.SslTargetHost = _sslTargetHost;
         }
 
         bool modeDefaultReject = _sslMode != SslMode.Require;

@@ -2,6 +2,24 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## Unreleased
+
+### Added
+
+- `SslTargetHost` connection option (aliases `Ssl_Target_Host`,
+  `TlsTargetHost`, `Tls_Target_Host`): the host name presented for TLS
+  server-name indication and matched against the server certificate when the
+  host name is verified, instead of the dialed `Host`. This makes
+  `verify-full` work through a loopback SSH tunnel or another forwarder
+  whose address the certificate does not name (`Host=127.0.0.1` dials the
+  tunnel; `SslTargetHost` names the appliance). TCP dialing and the
+  Kerberos service principal still use `Host`. The option round-trips
+  through `NzConnection.ConnectionString` and `SafeConnectionString` (and
+  therefore distinguishes transparent pool entries), and is exposed on
+  `NzConnectionStringBuilder`. Currently recognized by this .NET driver
+  only; connection strings using it are rejected as an unknown key by the
+  other JustyBase drivers for now.
+
 ## 1.13.1
 
 ### Fixed

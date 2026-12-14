@@ -244,6 +244,34 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
     }
 
     /// <summary>
+    /// Host name presented for TLS server-name indication and matched against
+    /// the server certificate when the host name is verified, instead of the
+    /// dialed <see cref="Host"/>. Empty (the default) verifies against
+    /// <see cref="Host"/>. Set it when the connection dials a different
+    /// address than the certificate names — for example a loopback SSH
+    /// tunnel (<c>Host=127.0.0.1</c>) to a server whose certificate names
+    /// its real host. TCP dialing, the Kerberos service principal and
+    /// <see cref="Host"/> itself are unaffected.
+    /// </summary>
+    public string SslTargetHost
+    {
+        get => GetString(NzOptionParser.SslTargetHostKeys, string.Empty);
+        set
+        {
+            string trimmed = value?.Trim() ?? string.Empty;
+            if (trimmed.Length == 0)
+            {
+                foreach (string key in NzOptionParser.SslTargetHostKeys)
+                    Remove(key);
+            }
+            else
+            {
+                this["SslTargetHost"] = trimmed;
+            }
+        }
+    }
+
+    /// <summary>
     /// Validates the server certificate. Defaults to true. <c>SslMode=require</c>
     /// implies false unless this option is set explicitly.
     /// </summary>
@@ -503,6 +531,11 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         if (!string.IsNullOrEmpty(SslCertFilePath))
         {
             safe.SslCertFilePath = SslCertFilePath;
+        }
+
+        if (!string.IsNullOrEmpty(SslTargetHost))
+        {
+            safe.SslTargetHost = SslTargetHost;
         }
 
         if (!RejectUnauthorized)

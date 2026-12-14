@@ -453,6 +453,15 @@ is rejected instead of silently weakening the requested policy. The legacy
 spelling and constructor enum remain available; `SslMode` and `SecurityLevel`
 cannot be combined in one connection string.
 
+`SslTargetHost` overrides the name presented for TLS server-name indication
+and matched against the server certificate, instead of the dialed `Host`.
+Use it when the connection dials a different address than the certificate
+names — for example a loopback SSH tunnel to a server whose certificate
+names its real host (`Host=127.0.0.1;SslMode=verify-full;SslTargetHost=nz.prod.example`
+verifies the certificate against `nz.prod.example` while TCP still connects
+through the tunnel). Without it, the default is `Host`; TCP dialing and the
+Kerberos service principal always use `Host`.
+
 ## ADO.NET coverage
 
 | Type | Implementation |

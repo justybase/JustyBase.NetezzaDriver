@@ -18,6 +18,7 @@ public sealed class ConnectionOptionsTests
         Assert.True(connection.VerifyHostname);
         Assert.Equal(CharEncoding.Latin1, connection.CharVarcharEncoding);
         Assert.Null(connection.SslCertFilePath);
+        Assert.Null(connection.SslTargetHost);
     }
 
     [Theory]
@@ -168,6 +169,56 @@ public sealed class ConnectionOptionsTests
 
         Assert.Equal(SecurityLevelCode.OnlySecuredSession, parsed.SecurityLevel);
         Assert.Null(parsed.ConfiguredSslMode);
+    }
+
+    [Theory]
+    [InlineData("SslTargetHost=nz.prod.example")]
+    [InlineData("Ssl_Target_Host=nz.prod.example")]
+    [InlineData("TlsTargetHost=nz.prod.example")]
+    [InlineData("ssltargethost=nz.prod.example")]
+    public void SslTargetHost_ParsesCanonicalAndAliasSpellings(string option)
+    {
+        using var connection = new NzConnection($"{BaseConnectionString};{option}");
+
+        Assert.Equal("nz.prod.example", connection.SslTargetHost);
+    }
+
+    [Fact]
+    public void SslTargetHost_WithEmbeddedWhitespace_IsRejected()
+    {
+        var error = Assert.Throws<NetezzaException>(() => new NzConnection(
+            $"{BaseConnectionString};SslTargetHost=nz prod.example"));
+
+        Assert.Contains("Invalid SslTargetHost", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SslTargetHost_SurvivesTheConnectionAndSafeStringRoundTrips()
+    {
+        using var connection = new NzConnection(
+            "Host=127.0.0.1;Database=JUST_DATA;User=admin;Password=secret;" +
+            "SslMode=verify-full;SslTargetHost=nz.prod.example");
+
+        Assert.Contains("SslTargetHost=nz.prod.example", connection.ConnectionString, StringComparison.Ordinal);
+        Assert.Contains("SslTargetHost=nz.prod.example", connection.SafeConnectionString, StringComparison.Ordinal);
+        Assert.DoesNotContain("Password=secret", connection.SafeConnectionString, StringComparison.Ordinal);
+
+        using var reparsed = new NzConnection(connection.ConnectionString);
+        Assert.Equal("nz.prod.example", reparsed.SslTargetHost);
+    }
+
+    [Fact]
+    public void SslTargetHost_BuilderTrimsAndEmptyRemovesTheKey()
+    {
+        var builder = new NzConnectionStringBuilder { SslTargetHost = "  nz.prod.example " };
+
+        Assert.Equal("nz.prod.example", builder.SslTargetHost);
+        Assert.Contains("SslTargetHost=nz.prod.example", builder.ConnectionString, StringComparison.Ordinal);
+
+        builder.SslTargetHost = string.Empty;
+
+        Assert.Equal(string.Empty, builder.SslTargetHost);
+        Assert.False(builder.ContainsKey("SslTargetHost"));
     }
 
     [Fact]

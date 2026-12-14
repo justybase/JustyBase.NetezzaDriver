@@ -74,6 +74,10 @@ internal sealed class Handshake
     private readonly Socket _usocket;
     private Stream _stream; // NetworkStream or sslStream
     private readonly string _host = "";
+    // Name presented for TLS SNI and matched against the server certificate:
+    // the configured TLS target host when given, else the dialed host. The
+    // dialed host itself (_host) still drives TCP connect and the Kerberos SPN.
+    private readonly string _tlsTargetHost = "";
     private readonly string? _sslCerFilePath;
     private readonly bool _rejectUnauthorized;
     private readonly bool _verifyHostname;
@@ -145,11 +149,15 @@ internal sealed class Handshake
         string? sslCerFilePath,
         ILoggerFactory? loggerFactory,
         bool rejectUnauthorized = true,
-        bool verifyHostname = false)
+        bool verifyHostname = false,
+        string? sslTargetHost = null)
     {
         _usocket = socket;
         _stream = stream;
         _host = host;
+        _tlsTargetHost = string.IsNullOrWhiteSpace(sslTargetHost)
+            ? host.TrimStart('[').TrimEnd(']')
+            : sslTargetHost.Trim().TrimStart('[').TrimEnd(']');
         _sslCerFilePath = sslCerFilePath;
         _rejectUnauthorized = rejectUnauthorized;
         _verifyHostname = verifyHostname;
@@ -1055,7 +1063,7 @@ internal sealed class Handshake
         {
             CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
             AllowRenegotiation = false,
-            TargetHost = _host.TrimStart('[').TrimEnd(']'),
+            TargetHost = _tlsTargetHost,
             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
             RemoteCertificateValidationCallback = UserCertificateValidationCallback,
         };
@@ -1231,7 +1239,7 @@ internal sealed class Handshake
         {
             _logger?.LogError(
                 "TLS server certificate does not match host '{Host}'.",
-                _host);
+                _tlsTargetHost);
             _certificateError = DescribeCertificateProblem(certificate, sslPolicyErrors);
             return false;
         }
@@ -1284,7 +1292,7 @@ internal sealed class Handshake
                     ? string.Empty
                     : string.Join(", ", san.EnumerateIPAddresses().Select(static ip => ip.ToString()));
                 parts.Add(
-                    $"host '{_host}' does not match the certificate " +
+                    $"host '{_tlsTargetHost}' does not match the certificate " +
                     $"(DNS names: {(dnsNames.Length > 0 ? dnsNames : "<none>")}; IP addresses: {(ipAddresses.Length > 0 ? ipAddresses : "<none>")})");
             }
 
