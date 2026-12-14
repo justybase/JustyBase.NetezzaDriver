@@ -2,7 +2,7 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
-## Unreleased
+## 1.14.0
 
 ### Added
 
