@@ -2,6 +2,11 @@
 
 `NzConnectionPool` provides a thread-safe, semaphore-based connection pool for reusing Netezza connections.
 
+For transparent per-connection pooling with `Pooling=true`, see the
+[Pooling section of the connection options](connection_options.md#pooling).
+`NzConnectionPool`, described below, is the explicit pool with min-size
+maintenance and checkout validation intervals.
+
 ## Features
 
 - Configurable minimum and maximum pool size

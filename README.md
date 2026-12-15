@@ -1,14 +1,10 @@
-# JustyBase.NetezzaDriver
+[![JustyBase Netezza ADO.NET driver](https://raw.githubusercontent.com/justybase/JustyBase.NetezzaDriver/master/images/netezza-driver-badge.png)](https://www.nuget.org/packages/JustyBase.NetezzaDriver)
 
-[![NuGet](https://img.shields.io/nuget/v/JustyBase.NetezzaDriver)](https://www.nuget.org/packages/JustyBase.NetezzaDriver)
+[![NuGet version](https://img.shields.io/nuget/v/JustyBase.NetezzaDriver)](https://www.nuget.org/packages/JustyBase.NetezzaDriver)
 [![NuGet downloads](https://img.shields.io/nuget/dt/JustyBase.NetezzaDriver)](https://www.nuget.org/packages/JustyBase.NetezzaDriver)
 [![CI](https://github.com/justybase/JustyBase.NetezzaDriver/actions/workflows/ci.yml/badge.svg)](https://github.com/justybase/JustyBase.NetezzaDriver/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/LICENSE)
-[![.NET](https://img.shields.io/badge/.NET-8.0%20%7C%209.0%20%7C%2010.0%20%7C%2011.0-512BD4)](https://dotnet.microsoft.com/)
-
-<p align="center">
-  <a href="https://www.nuget.org/packages/JustyBase.NetezzaDriver"><img src="images/netezza-driver-badge.png" alt="JustyBase Netezza ADO.NET driver" width="420"></a>
-</p>
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/LICENSE)
+[![.NET 8 | 9 | 10 | 11](https://img.shields.io/badge/.NET-8.0%20%7C%209.0%20%7C%2010.0%20%7C%2011.0-512BD4)](https://dotnet.microsoft.com/)
 
 A **pure managed ADO.NET driver** for IBM Netezza Performance Server (NPS).
 No ODBC bridge, no native client library, and no platform-specific runtime
@@ -19,29 +15,11 @@ and the wire-protocol conventions established by
 [Npgsql](https://github.com/npgsql/npgsql), with additional Netezza-specific
 metadata, diagnostics and performance work.
 
+**Jump to:** [Installation](#installation) · [Quick start](#quick-start) ·
+[Features](#feature-overview) · [Connection configuration](#connection-configuration) ·
+[Documentation](#documentation)
+
 ---
-
-## Why this driver
-
-- **100% managed code** — works on Windows, Linux and macOS without installing
-  an IBM client.
-- **Familiar ADO.NET surface** — `DbConnection`, `DbCommand`, `DbDataReader`,
-  `DbTransaction` and `DbParameter`.
-- **Sync and async** — execution paths accept `CancellationToken` for cooperative cancellation.
-- **Built for large result sets** — streaming readers, mapped row enumeration,
-  bounded allocation and optional lazy column decoding.
-- **Production features included** — connection pooling, TLS, command timeouts,
-  query cancellation, catalog introspection and structured server diagnostics.
-- **AOT-friendly** — the package is marked `IsAotCompatible`.
-
-## Supported frameworks
-
-| Package target | Status |
-|---|---|
-| .NET 8 | Supported |
-| .NET 9 | Supported |
-| .NET 10 | Supported |
-| .NET 11 | Supported |
 
 ## Installation
 
@@ -91,6 +69,54 @@ while (await reader.ReadAsync())
 }
 ```
 
+## Why this driver
+
+- **100% managed code** — works on Windows, Linux and macOS without installing
+  an IBM client.
+- **Familiar ADO.NET surface** — `DbConnection`, `DbCommand`, `DbDataReader`,
+  `DbTransaction` and `DbParameter`.
+- **Sync and async** — execution paths accept `CancellationToken` for cooperative cancellation.
+- **Built for large result sets** — streaming readers, mapped row enumeration,
+  bounded allocation and optional lazy column decoding.
+- **Production features included** — connection pooling, TLS, command timeouts,
+  query cancellation, catalog introspection and structured server diagnostics.
+- **AOT-friendly** — the package is marked `IsAotCompatible`.
+
+## Supported frameworks
+
+| Package target | Status |
+|---|---|
+| .NET 8 | Supported |
+| .NET 9 | Supported |
+| .NET 10 | Supported |
+| .NET 11 | Supported |
+
+## Feature overview
+
+| Capability | Supported | Notes |
+|---|:---:|---|
+| Synchronous ADO.NET | ✅ | `Open`, `ExecuteReader`, `ExecuteScalar`, `ExecuteNonQuery` |
+| Asynchronous ADO.NET | ✅ | `OpenAsync`, `ExecuteReaderAsync`, `ReadAsync`, cancellation tokens |
+| Named parameters | ✅ | `:name` and `@name` |
+| Positional parameters | ✅ | `?` |
+| Connection pooling | ✅ | Transparent (`Pooling=true`) and explicit `NzConnectionPool`; dirty-session rejection, validation, lifetime |
+| Transactions | ✅ | `Serializable` (actual NPS mode), aborted-state tracking (`25P02`/`40000`/`08007`), no nesting |
+| Column metadata | ✅ | Standard schema plus `ProviderType`, `TypeModifier`, declared type |
+| Catalog introspection | ✅ | Schemas, tables, columns, views, procedures, keys, sizes, sessions |
+| Standard `GetSchema` collections | ✅ | `MetaDataCollections`, `Restrictions`, `DataSourceInformation`, `Databases`, `Tables`, `Columns`, keys, … |
+| `DbBatch` / `DbDataAdapter` | ✅ | One round trip per batch; per-command `RecordsAffected` |
+| Exact `NUMERIC(38)` reading | ✅ | `GetSqlDecimal` / `GetBigInteger` — no silent rounding |
+| Command timeout | ✅ | Per connection and per command, covering the reader lifetime |
+| Query cancellation | ✅ | `CancelQuery`, `CancelQueryAsync` and `CancellationToken` |
+| TLS / certificate validation | ✅ | `sslmode=disable/prefer/require/verify-ca/verify-full` |
+| Kerberos authentication | ✅ | KRB5 sendauth (code 2) and GSS (code 7) via BCL `NegotiateAuthentication`; ambient ticket cache/SSPI or explicit principal; mutual authentication verified when `Kerberos=true` |
+| Binary text encoding | ✅ | `CharVarcharEncoding=latin1/latin9/utf8` for DBOS `CHAR`/`VARCHAR` |
+| Streaming rows | ✅ | Reader and mapped async enumeration |
+| Bulk copy | ✅ | `NzBulkCopy` uses the external-table protocol with row-by-row fallback |
+| Structured server errors | ✅ | SQLSTATE, severity, detail, hint, raw response |
+| AOT compatibility | ✅ | `IsAotCompatible=true` |
+| Netezza data types | ✅ | Numeric, text, temporal, interval, bytea and more |
+
 ## Connection configuration
 
 ```csharp
@@ -139,34 +165,8 @@ Connection strings are validated strictly at construction: unknown keys,
 malformed or out-of-range values for known keys, and conflicting alias
 values (`User` vs `Username`, differing) are rejected before any network
 I/O, with messages that name the key but never echo its value. See
-[`src/docs/connection_options.md`](https://github.com/justyBase/JustyBase.NetezzaDriver/blob/master/src/docs/connection_options.md)
+[`src/docs/connection_options.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/connection_options.md)
 for the full option list, including `TcpKeepAlive*` tuning.
-
-## Feature overview
-
-| Capability | Supported | Notes |
-|---|:---:|---|
-| Synchronous ADO.NET | ✅ | `Open`, `ExecuteReader`, `ExecuteScalar`, `ExecuteNonQuery` |
-| Asynchronous ADO.NET | ✅ | `OpenAsync`, `ExecuteReaderAsync`, `ReadAsync`, cancellation tokens |
-| Named parameters | ✅ | `:name` and `@name` |
-| Positional parameters | ✅ | `?` |
-| Connection pooling | ✅ | Transparent (`Pooling=true`) and explicit `NzConnectionPool`; dirty-session rejection, validation, lifetime |
-| Transactions | ✅ | `Serializable` (actual NPS mode), aborted-state tracking (`25P02`/`40000`/`08007`), no nesting |
-| Column metadata | ✅ | Standard schema plus `ProviderType`, `TypeModifier`, declared type |
-| Catalog introspection | ✅ | Schemas, tables, columns, views, procedures, keys, sizes, sessions |
-| Standard `GetSchema` collections | ✅ | `MetaDataCollections`, `Restrictions`, `DataSourceInformation`, `Databases`, `Tables`, `Columns`, keys, … |
-| `DbBatch` / `DbDataAdapter` | ✅ | One round trip per batch; per-command `RecordsAffected` |
-| Exact `NUMERIC(38)` reading | ✅ | `GetSqlDecimal` / `GetBigInteger` — no silent rounding |
-| Command timeout | ✅ | Per connection and per command, covering the reader lifetime |
-| Query cancellation | ✅ | `CancelQuery`, `CancelQueryAsync` and `CancellationToken` |
-| TLS / certificate validation | ✅ | `sslmode=disable/prefer/require/verify-ca/verify-full` |
-| Kerberos authentication | ✅ | KRB5 sendauth (code 2) and GSS (code 7) via BCL `NegotiateAuthentication`; ambient ticket cache/SSPI or explicit principal; mutual authentication verified when `Kerberos=true` |
-| Binary text encoding | ✅ | `CharVarcharEncoding=latin1/utf8` for DBOS `CHAR`/`VARCHAR` |
-| Streaming rows | ✅ | Reader and mapped async enumeration |
-| Bulk copy | ✅ | `NzBulkCopy` uses the external-table protocol with row-by-row fallback |
-| Structured server errors | ✅ | SQLSTATE, severity, detail, hint, raw response |
-| AOT compatibility | ✅ | `IsAotCompatible=true` |
-| Netezza data types | ✅ | Numeric, text, temporal, interval, bytea and more |
 
 ## Known limitations and ecosystem
 
@@ -192,7 +192,7 @@ The driver deliberately focuses on the ADO.NET core. It does **not** include:
 A connection allows one active operation. Starting a second command while a
 reader owns the connection throws `InvalidOperationException` instead of
 interleaving protocol responses. Cancellation requests use a separate plaintext
-socket even for TLS sessions; see [SECURITY.md](SECURITY.md).
+socket even for TLS sessions; see [SECURITY.md](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/SECURITY.md).
 
 ## Parameterized queries
 
@@ -254,9 +254,10 @@ wide values exactly with `GetSqlDecimal` / `GetFieldValue<SqlDecimal>` (up to
 with SQLSTATE `22003` rather than rounding.
 
 `CHAR`/`VARCHAR` values on the binary (DBOS) path are decoded as Latin-1 by
-default, matching the Rust, Node and Python drivers. Databases that store those
-columns as UTF-8 can set `CharVarcharEncoding=utf8` in the connection string.
-`NCHAR`/`NVARCHAR` and the text result path always use UTF-8.
+default, matching the Rust, Node and Python drivers. Set
+`CharVarcharEncoding=latin9` for ISO-8859-15 (euro sign and additional
+letters), or `CharVarcharEncoding=utf8` for databases that store those columns
+as UTF-8. `NCHAR`/`NVARCHAR` and the text result path always use UTF-8.
 
 ## Bulk inserts
 
@@ -351,8 +352,9 @@ var result = await command.ExecuteScalarAsync();
 | `connectionLifetimeSeconds` | `0` | Maximum connection age (`0` = unlimited) |
 
 The pool validates connections, rolls back open transactions when a connection
-is returned, and runs maintenance in the background. The `Pooling` key alone
-does not make `NzConnection` pooled; create a pool explicitly. See
+is returned, and runs maintenance in the background. `NzConnectionPool` is
+independent of the transparent `Pooling=true` mode; its physical connections
+strip the `Pooling` key, so the two mechanisms do not double-pool. See
 [`src/docs/pooling.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/pooling.md) for details.
 
 ## Catalog introspection

@@ -2,6 +2,22 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 1.14.2
+
+### Changed
+
+- README presentation, which is also the NuGet package page: raw HTML was
+  replaced with Markdown and absolute image URLs from an allowed NuGet host,
+  Installation and Quick start moved to the top, jump links were added, the
+  relative `SECURITY.md` link was fixed, and the pooling and
+  `CharVarcharEncoding=latin9` notes were corrected. The duplicate H1 was
+  removed because NuGet already shows the package title.
+
+### Fixed
+
+- Troubleshooting guide: corrected the stale statement that `Pooling=true`
+  does not enable pooling.
+
 ## 1.14.1
 
 ### Added

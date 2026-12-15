@@ -125,9 +125,14 @@ catalog views are version-dependent; methods such as `GetQueryHistoryAsync`,
 
 ## `Pooling=true` does not pool my connections
 
-`NzConnection` always opens one physical session. The `Pooling` connection-string
-key is accepted for compatibility but does not enable pooling. Create
-`NzConnectionPool` explicitly. See [Connection pooling](pooling.md).
+`Pooling=true` enables transparent pooling for `NzConnection`; without it (the
+default for a bare connection string) each `Open()` creates a fresh physical
+session. Check that the keyword is spelled `Pooling=true` and that it is still
+present in the connection string used to open the connection (a builder-created
+`NzConnectionStringBuilder` defaults to pooling unless `Pooling=false` is set).
+If you need min-size maintenance or explicit `RentAsync`/`DisposeAsync`
+lifetimes, use `NzConnectionPool`; see [Connection pooling](pooling.md) and
+[Connection options](connection_options.md#pooling).
 
 ## Dapper `QueryMultiple` fails
 
