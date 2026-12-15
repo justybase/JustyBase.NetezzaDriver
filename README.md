@@ -665,6 +665,9 @@ Copyright 2019–2020 IBM, Inc.
 
 Licensed under the [Apache License, Version 2.0](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/LICENSE).
 
+Third-party notices, including the MIT licence for portions adapted from
+SmartWire, are in [THIRD-PARTY-NOTICES](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/THIRD-PARTY-NOTICES).
+
 ## Contact
 
 - Bug reports and feature requests:

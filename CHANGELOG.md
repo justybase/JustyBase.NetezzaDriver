@@ -2,6 +2,15 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 1.14.1
+
+### Added
+
+- `THIRD-PARTY-NOTICES` file containing the MIT licence notice for code
+  adapted from SmartWire (`KerberosAuth.cs`, `RemoteSourceRewrite.cs`,
+  `ErrorRules.cs`). It is shipped in the repository and included in the
+  NuGet package.
+
 ## 1.14.0
 
 ### Added
