@@ -295,6 +295,7 @@ public sealed partial class NzConnection : DbConnection
         _host = parameters.Host;
         _port = parameters.Port ?? 5480;
         _bulkInsertEnabled = parameters.BulkInsert;
+        _externalTableTransfers = parameters.ExternalTableTransfers;
         _sendClientOsUser = parameters.SendClientOsUser;
         _tcpKeepAlive = parameters.TcpKeepAlive;
         _tcpKeepAliveIdleSeconds = parameters.TcpKeepAliveIdleSeconds;
@@ -448,6 +449,7 @@ public sealed partial class NzConnection : DbConnection
         int connectionValidationInterval = ParseOptionalInt(builder, "ConnectionValidationInterval", 0, int.MaxValue)
             ?? NzConnectionStringBuilder.DefaultConnectionValidationInterval;
         bool bulkInsert = ParseOptionalBool(builder, "BulkInsert", fallback: true);
+        bool externalTableTransfers = ParseOptionalBool(builder, "ExternalTableTransfers", fallback: true);
         bool tcpKeepAlive = ParseOptionalBool(builder, "TcpKeepAlive", fallback: true);
         int tcpKeepAliveIdle = ParseOptionalInt(builder, "TcpKeepAliveIdle", 1, 86400)
             ?? NzConnectionStringBuilder.DefaultTcpKeepAliveIdleSeconds;
@@ -546,6 +548,7 @@ public sealed partial class NzConnection : DbConnection
             connectionLifetime,
             connectionValidationInterval,
             bulkInsert,
+            externalTableTransfers,
             sslMode,
             securityLevel,
             sslCertFilePath,
@@ -609,7 +612,7 @@ public sealed partial class NzConnection : DbConnection
         "host", "server", "database", "user", "username", "pwd", "password",
         "port", "timeout", "pooling", "pooltimeout", "minpoolsize", "maxpoolsize",
         "connectionidletimeout", "connectionlifetime", "connectionvalidationinterval",
-        "bulkinsert", "tcpkeepalive", "tcpkeepaliveidle", "tcpkeepaliveinterval", "tcpkeepalivecount",
+        "bulkinsert", "externaltabletransfers", "tcpkeepalive", "tcpkeepaliveidle", "tcpkeepaliveinterval", "tcpkeepalivecount",
         "localdatadir", "unloadoverwrite", "unloadtimestamp",
         "sslmode", "ssl_mode", "securitylevel", "security_level", "requireforwardsecrecy",
         "kerberos", "kerberosusername", "kerberospassword", "kerberosdomain",
@@ -624,7 +627,7 @@ public sealed partial class NzConnection : DbConnection
     [
         "Host", "Database", "User", "Password", "Port", "Timeout", "Pooling",
         "MinPoolSize", "MaxPoolSize", "PoolTimeout", "ConnectionIdleTimeout", "ConnectionLifetime",
-        "ConnectionValidationInterval", "BulkInsert", "LocalDataDir", "UnloadOverwrite", "UnloadTimestamp", "TcpKeepAlive",
+        "ConnectionValidationInterval", "BulkInsert", "ExternalTableTransfers", "LocalDataDir", "UnloadOverwrite", "UnloadTimestamp", "TcpKeepAlive",
         "TcpKeepAliveIdle", "TcpKeepAliveInterval", "TcpKeepAliveCount",
         "SslMode", "SecurityLevel", "RequireForwardSecrecy", "SslCertFilePath", "SslTargetHost", "RejectUnauthorized",
         "CharVarcharEncoding", "SendClientOsUser",
@@ -1256,6 +1259,7 @@ public sealed partial class NzConnection : DbConnection
     internal bool RequireForwardSecrecyConfigured => _requireForwardSecrecy;
 
     private string _localDataDir = string.Empty;
+    private bool _externalTableTransfers = true;
     private bool _unloadOverwrite;
     private bool _unloadTimestamp;
     private string? _createdUnloadFile;
@@ -1288,6 +1292,7 @@ public sealed partial class NzConnection : DbConnection
             : requested;
 
     internal string LocalDataDirConfigured => _localDataDir;
+    internal bool ExternalTableTransfersConfigured => _externalTableTransfers;
     internal bool UnloadOverwriteConfigured => _unloadOverwrite;
     internal bool UnloadTimestampConfigured => _unloadTimestamp;
     private CharEncoding _charVarcharEncoding = CharEncoding.Latin1;

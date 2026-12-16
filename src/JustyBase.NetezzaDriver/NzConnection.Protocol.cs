@@ -25,6 +25,7 @@ public sealed partial class NzConnection
     {
         try
         {
+            _currentExternalSql = ExternalTableSql.Analysis.None;
             ThrowIfProtocolFaulted();
             ThrowIfProtocolReadUnavailable();
             ReleaseLazyOversize();
@@ -35,6 +36,7 @@ public sealed partial class NzConnection
                 query = RemoteSourceRewrite.Rewrite(query) ?? query;
             if (ApplyTransactionGate(query) is { } gatedQuery)
                 query = gatedQuery;
+            _currentExternalSql = ExternalTableSql.Analyze(query);
             nzCommand._recordsAffected = -1;
             nzCommand.NewPreparedStatement = new PreparedStatement();
             nzCommand.NewPreparedStatement.Sql = query;
@@ -100,6 +102,7 @@ public sealed partial class NzConnection
     {
         try
         {
+            _currentExternalSql = ExternalTableSql.Analysis.None;
             ThrowIfProtocolFaulted();
             ThrowIfProtocolReadUnavailable();
             ReleaseLazyOversize();
@@ -110,6 +113,7 @@ public sealed partial class NzConnection
                 query = RemoteSourceRewrite.Rewrite(query) ?? query;
             if (ApplyTransactionGate(query) is { } gatedQuery)
                 query = gatedQuery;
+            _currentExternalSql = ExternalTableSql.Analyze(query);
             nzCommand._recordsAffected = -1;
             nzCommand.NewPreparedStatement = new PreparedStatement();
             nzCommand.NewPreparedStatement.Sql = query;
@@ -275,9 +279,11 @@ public sealed partial class NzConnection
     public TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(60);
     /// <summary>
     /// Gets whether external-table transfers are enabled for <see cref="NzBulkCopy"/>.
-    /// When false, bulk-copy operations use row-by-row INSERT statements.
+    /// When false, either because <c>BulkInsert=false</c> or because the
+    /// <c>ExternalTableTransfers=false</c> kill switch is set, bulk-copy operations
+    /// use row-by-row INSERT statements.
     /// </summary>
-    public bool BulkInsertEnabled => _bulkInsertEnabled;
+    public bool BulkInsertEnabled => _bulkInsertEnabled && _externalTableTransfers;
 
     private NzMetadata? _metadata;
     /// <summary>Gets the catalog introspection API bound to this connection.</summary>
@@ -332,6 +338,7 @@ public sealed partial class NzConnection
             Timeout = (int)ConnectionTimeoutDuration.TotalSeconds,
             LoggerFactory = _loggerFactory,
             BulkInsert = _bulkInsertEnabled,
+            ExternalTableTransfers = _externalTableTransfers,
             SendClientOsUser = _sendClientOsUser,
             TcpKeepAlive = _tcpKeepAlive,
             TcpKeepAliveIdle = _tcpKeepAliveIdleSeconds,

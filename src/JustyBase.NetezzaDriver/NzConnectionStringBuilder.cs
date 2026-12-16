@@ -174,6 +174,19 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         set => this["BulkInsert"] = value.ToString();
     }
 
+    /// <summary>
+    /// Allows server-driven external-table file transfers (loads, unloads and
+    /// log files). When false every transfer message from the server is
+    /// refused and <see cref="NzBulkCopy"/> falls back to row-by-row inserts.
+    /// Default true; ordinary file transfers additionally require
+    /// <see cref="LocalDataDir"/> or a validated Windows named pipe.
+    /// </summary>
+    public bool ExternalTableTransfers
+    {
+        get => GetBool("ExternalTableTransfers", true);
+        set => this["ExternalTableTransfers"] = value.ToString();
+    }
+
     /// <summary>Default seconds a pooled connection may remain idle before it is probed with SELECT 1 on checkout.</summary>
     public const int DefaultConnectionValidationInterval = 30;
 
@@ -501,6 +514,7 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
             ConnectionIdleTimeout = ConnectionIdleTimeout,
             ConnectionLifetime = ConnectionLifetime,
             BulkInsert = BulkInsert,
+            ExternalTableTransfers = ExternalTableTransfers,
             ConnectionValidationInterval = ConnectionValidationInterval,
             CharVarcharEncoding = CharVarcharEncoding,
             SendClientOsUser = SendClientOsUser,

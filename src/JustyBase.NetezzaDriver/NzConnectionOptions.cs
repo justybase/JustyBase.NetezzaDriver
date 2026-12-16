@@ -150,6 +150,7 @@ internal sealed record NzConnectionSettings(
     int ConnectionLifetime,
     int ConnectionValidationInterval,
     bool BulkInsert,
+    bool ExternalTableTransfers,
     SslMode? SslMode,
     SecurityLevelCode? SecurityLevel,
     string? SslCertFilePath,
