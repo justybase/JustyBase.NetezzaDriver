@@ -35,6 +35,7 @@ public static class BackendTestMessages
 
     // EXTAB socket status codes carried inside 'U' / 'l' transfers.
     private const int ExtabSockData = 1;
+    private const int ExtabSockError = 2;
     private const int ExtabSockDone = 3;
 
     /// <summary>
@@ -66,6 +67,22 @@ public static class BackendTestMessages
         }
 
         WriteInt32(payload, ExtabSockDone);
+        return Frame((byte)'U', payload.ToArray());
+    }
+
+    /// <summary>
+    /// Server reports an unload error inside the 'U' frame (EXTAB_SOCK_ERROR).
+    /// </summary>
+    public static byte[] ExternalTableUnloadError(string message, string errorObject)
+    {
+        byte[] messageBytes = Encoding.UTF8.GetBytes(message);
+        byte[] objectBytes = Encoding.UTF8.GetBytes(errorObject);
+        using var payload = new MemoryStream();
+        WriteInt32(payload, ExtabSockError);
+        WriteInt16(payload, messageBytes.Length);
+        payload.Write(messageBytes);
+        WriteInt16(payload, objectBytes.Length);
+        payload.Write(objectBytes);
         return Frame((byte)'U', payload.ToArray());
     }
 
@@ -127,6 +144,13 @@ public static class BackendTestMessages
     {
         Span<byte> buffer = stackalloc byte[4];
         BinaryPrimitives.WriteInt32BigEndian(buffer, value);
+        stream.Write(buffer);
+    }
+
+    private static void WriteInt16(Stream stream, int value)
+    {
+        Span<byte> buffer = stackalloc byte[2];
+        BinaryPrimitives.WriteInt16BigEndian(buffer, checked((short)value));
         stream.Write(buffer);
     }
 

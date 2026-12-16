@@ -122,7 +122,26 @@ internal static class RemoteSourceRewrite
 
     private static int SkipBlock(string s, int i)
     {
-        int j = s.IndexOf("*/", i + 2, StringComparison.Ordinal);
-        return j < 0 ? s.Length : j + 2;
+        // Netezza/PostgreSQL block comments nest.
+        int depth = 1;
+        int j = i + 2;
+        while (j < s.Length && depth > 0)
+        {
+            if (j + 1 < s.Length && s[j] == '/' && s[j + 1] == '*')
+            {
+                depth++;
+                j += 2;
+            }
+            else if (j + 1 < s.Length && s[j] == '*' && s[j + 1] == '/')
+            {
+                depth--;
+                j += 2;
+            }
+            else
+            {
+                j++;
+            }
+        }
+        return j;
     }
 }

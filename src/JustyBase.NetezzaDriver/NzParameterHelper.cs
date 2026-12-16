@@ -172,19 +172,27 @@ internal static class NzParameterHelper
             }
             else if (c == '/' && i + 1 < n && sql[i + 1] == '*')
             {
+                // Netezza/PostgreSQL block comments nest.
                 i += 2;
-                bool closedComment = false;
-                while (i + 1 < n)
+                int depth = 1;
+                while (i < n && depth > 0)
                 {
-                    if (sql[i] == '*' && sql[i + 1] == '/')
+                    if (i + 1 < n && sql[i] == '/' && sql[i + 1] == '*')
                     {
+                        depth++;
                         i += 2;
-                        closedComment = true;
-                        break;
                     }
-                    i++;
+                    else if (i + 1 < n && sql[i] == '*' && sql[i + 1] == '/')
+                    {
+                        depth--;
+                        i += 2;
+                    }
+                    else
+                    {
+                        i++;
+                    }
                 }
-                if (!closedComment)
+                if (depth != 0)
                     unterminated ??= "block comment";
             }
             else if (c == ':' && i + 1 < n && sql[i + 1] == ':')

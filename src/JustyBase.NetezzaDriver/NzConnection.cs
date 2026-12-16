@@ -1905,6 +1905,7 @@ public sealed partial class NzConnection : DbConnection
     /// <inheritdoc/>
     public override void Close()
     {
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
         if (_holdsPoolSession && CaptureAndPushPooledSessionSync())
             return;
 
@@ -1937,6 +1938,7 @@ public sealed partial class NzConnection : DbConnection
     /// <inheritdoc/>
     public override async Task CloseAsync()
     {
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
         if (_holdsPoolSession && await CaptureAndPushPooledSessionAsync().ConfigureAwait(false))
             return;
 

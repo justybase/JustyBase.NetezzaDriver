@@ -172,6 +172,7 @@ public sealed partial class NzConnection
 
     internal void ResetSessionStateTracking()
     {
+        ResetExternalTransferStateForSession();
         _currentExternalSql = ExternalTableSql.Analysis.None;
         _txAborted = false;
         _commitIgnoredNotice = false;

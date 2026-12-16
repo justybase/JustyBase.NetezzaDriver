@@ -25,6 +25,7 @@ public sealed partial class NzConnection
     {
         try
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _currentExternalSql = ExternalTableSql.Analysis.None;
             ThrowIfProtocolFaulted();
             ThrowIfProtocolReadUnavailable();
@@ -36,7 +37,7 @@ public sealed partial class NzConnection
                 query = RemoteSourceRewrite.Rewrite(query) ?? query;
             if (ApplyTransactionGate(query) is { } gatedQuery)
                 query = gatedQuery;
-            _currentExternalSql = ExternalTableSql.Analyze(query);
+            BeginExternalTransferStatement(query);
             nzCommand._recordsAffected = -1;
             nzCommand.NewPreparedStatement = new PreparedStatement();
             nzCommand.NewPreparedStatement.Sql = query;
@@ -102,6 +103,7 @@ public sealed partial class NzConnection
     {
         try
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _currentExternalSql = ExternalTableSql.Analysis.None;
             ThrowIfProtocolFaulted();
             ThrowIfProtocolReadUnavailable();
@@ -113,7 +115,7 @@ public sealed partial class NzConnection
                 query = RemoteSourceRewrite.Rewrite(query) ?? query;
             if (ApplyTransactionGate(query) is { } gatedQuery)
                 query = gatedQuery;
-            _currentExternalSql = ExternalTableSql.Analyze(query);
+            BeginExternalTransferStatement(query);
             nzCommand._recordsAffected = -1;
             nzCommand.NewPreparedStatement = new PreparedStatement();
             nzCommand.NewPreparedStatement.Sql = query;
@@ -495,7 +497,7 @@ public sealed partial class NzConnection
     public bool Execute(NzCommand nzCommand, string query)
     {
         PreExecution(nzCommand, query);
-        _nextRelatedFileStream = null!;
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
 
         using var timeoutScope = new CommandTimeoutScope(
             this,
@@ -509,6 +511,10 @@ public sealed partial class NzConnection
         catch (NetezzaException) when (timeoutScope.TimedOut)
         {
             throw new NetezzaException("Command timeout");
+        }
+        finally
+        {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
         }
 
         timeoutScope.Stop();
@@ -539,7 +545,7 @@ public sealed partial class NzConnection
             throw;
         }
 
-        _nextRelatedFileStream = null!;
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
 
         using var timeoutScope = new CommandTimeoutScope(
             this,
@@ -571,6 +577,10 @@ public sealed partial class NzConnection
         catch (NetezzaException) when (timeoutScope?.TimedOut == true)
         {
             throw new NetezzaException("Command timeout");
+        }
+        finally
+        {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
         }
     }
 
@@ -690,13 +700,14 @@ public sealed partial class NzConnection
     public NzDataReader ExecuteReader(NzCommand nzCommand, string query)
     {
         PreExecution(nzCommand, query);
-        _nextRelatedFileStream = null!;
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
 
         var timeoutScope = new CommandTimeoutScope(
             this,
             nzCommand.EffectiveCommandTimeout,
             useCancellationToken: false,
             callerToken: CancellationToken.None);
+        bool returnedReader = false;
         try
         {
             var rdr = new NzDataReader(nzCommand);
@@ -715,6 +726,7 @@ public sealed partial class NzConnection
                 throw CreateCurrentException();
             }
 
+            returnedReader = true;
             return rdr;
         }
         catch (NetezzaException) when (timeoutScope is not null && timeoutScope.TimedOut)
@@ -724,6 +736,8 @@ public sealed partial class NzConnection
         finally
         {
             timeoutScope?.Dispose();
+            if (!returnedReader)
+                ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
         }
     }
 
@@ -741,13 +755,14 @@ public sealed partial class NzConnection
             throw;
         }
 
-        _nextRelatedFileStream = null!;
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
 
         var timeoutScope = new CommandTimeoutScope(
             this,
             nzCommand.EffectiveCommandTimeout,
             useCancellationToken: true,
             callerToken: cancellationToken);
+        bool returnedReader = false;
         try
         {
             var rdr = await NzDataReader.CreateAsync(nzCommand, timeoutScope.Token).ConfigureAwait(false);
@@ -766,6 +781,7 @@ public sealed partial class NzConnection
                 throw CreateCurrentException();
             }
 
+            returnedReader = true;
             return rdr;
         }
         catch (OperationCanceledException) when (timeoutScope?.TimedOut == true && !cancellationToken.IsCancellationRequested)
@@ -785,6 +801,8 @@ public sealed partial class NzConnection
         finally
         {
             timeoutScope?.Dispose();
+            if (!returnedReader)
+                ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
         }
     }
 

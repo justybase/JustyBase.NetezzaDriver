@@ -2,6 +2,29 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 1.15.1
+
+### Fixed
+
+- Stricter external-table statement parsing: `CREATE EXTERNAL TABLE` and
+  `FROM EXTERNAL` constructs must follow the external-table grammar directly
+  (qualified/quoted identifier targets, optional column list or `SAMEAS`
+  table, then `USING (...)` with `REMOTESOURCE`). Arbitrary clauses between
+  the target and `USING` no longer authorize a transfer, while modern
+  identifier-target `DATAOBJECT(...)` syntax keeps working.
+- Load/unload transfers are bound to the construct direction and each declared
+  path can be used at most once per statement. Server-supplied file names are
+  length-bounded, and log transfers additionally require a matching declared
+  `LOGDIR`, a known log type, unique `(name, type)` pairs and at most three
+  log files per statement.
+- A server log transfer for a statement without `LOGDIR` is drained and
+  ignored: nothing is written locally and the connection is not faulted.
+- Pending unload streams and files created exclusively by the statement are
+  closed and removed when a reader fails or is cancelled, when the next
+  statement starts, and when the connection closes.
+- Nested block comments are handled consistently by parameter scanning, SQL
+  rewriting and the external-table statement classifier.
+
 ## 1.15.0
 
 ### Fixed

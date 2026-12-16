@@ -524,10 +524,10 @@ public sealed class ExternalTransferSecurityTests
         string serverDir = "C:\\server\\declared";
         try
         {
-            string file = Path.Combine(root, "target.dat");
+            string file = Path.Combine(root, "source.dat");
             string sql =
-                $"CREATE EXTERNAL TABLE '{file}' " +
-                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{serverDir}') AS SELECT 1";
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{serverDir}')";
             byte[] log = BackendTestMessages.ExternalTableFileTransferLog(
                 "C:\\server\\other",
                 "job",
@@ -535,7 +535,7 @@ public sealed class ExternalTransferSecurityTests
                 Encoding.UTF8.GetBytes("logdata"));
             var options = new NzReplayOptions
             {
-                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
                     ? log
                     : null,
             };
@@ -559,6 +559,8 @@ public sealed class ExternalTransferSecurityTests
     }
 
     [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
     [InlineData("..\\evil")]
     [InlineData("../evil")]
     [InlineData("sub/evil")]
@@ -572,10 +574,10 @@ public sealed class ExternalTransferSecurityTests
         string declaredDir = "C:\\logs";
         try
         {
-            string file = Path.Combine(root, "target.dat");
+            string file = Path.Combine(root, "source.dat");
             string sql =
-                $"CREATE EXTERNAL TABLE '{file}' " +
-                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{declaredDir}') AS SELECT 1";
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{declaredDir}')";
             byte[] log = BackendTestMessages.ExternalTableFileTransferLog(
                 declaredDir,
                 logName,
@@ -583,7 +585,7 @@ public sealed class ExternalTransferSecurityTests
                 Encoding.UTF8.GetBytes("logdata"));
             var options = new NzReplayOptions
             {
-                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
                     ? log
                     : null,
             };
@@ -613,10 +615,10 @@ public sealed class ExternalTransferSecurityTests
         string root = NewTempDir();
         try
         {
-            string file = Path.Combine(root, "target.dat");
+            string file = Path.Combine(root, "source.dat");
             string sql =
-                $"CREATE EXTERNAL TABLE '{file}' " +
-                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}') AS SELECT 1";
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}')";
             byte[] log = BackendTestMessages.ExternalTableFileTransferLog(
                 root,
                 "job",
@@ -624,7 +626,7 @@ public sealed class ExternalTransferSecurityTests
                 Encoding.UTF8.GetBytes("logdata"));
             var options = new NzReplayOptions
             {
-                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
                     ? log
                     : null,
             };
@@ -651,10 +653,10 @@ public sealed class ExternalTransferSecurityTests
         string root = NewTempDir();
         try
         {
-            string file = Path.Combine(root, "target.dat");
+            string file = Path.Combine(root, "source.dat");
             string sql =
-                $"CREATE EXTERNAL TABLE '{file}' " +
-                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}') AS SELECT 1";
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}')";
             byte[] log = BackendTestMessages.ExternalTableFileTransferLog(
                 root,
                 "job",
@@ -662,7 +664,7 @@ public sealed class ExternalTransferSecurityTests
                 Encoding.UTF8.GetBytes("logdata"));
             var options = new NzReplayOptions
             {
-                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
                     ? log
                     : null,
             };
@@ -735,6 +737,232 @@ public sealed class ExternalTransferSecurityTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task TwoDistinctLoadPathsInOneStatement_AreBothStreamed(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string firstFile = Path.Combine(root, "first.csv");
+            string secondFile = Path.Combine(root, "second.csv");
+            byte[] firstContent = Encoding.UTF8.GetBytes("FIRST-CONTENT-" + Guid.NewGuid().ToString("N"));
+            byte[] secondContent = Encoding.UTF8.GetBytes("SECOND-CONTENT-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllBytes(firstFile, firstContent);
+            File.WriteAllBytes(secondFile, secondContent);
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{firstFile}' USING (REMOTESOURCE 'jdbc') " +
+                $"UNION ALL SELECT * FROM EXTERNAL '{secondFile}' USING (REMOTESOURCE 'jdbc')";
+            var capture = new ClientByteCapture();
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) =>
+                    query.Contains("first.csv", StringComparison.Ordinal)
+                        && query.Contains("second.csv", StringComparison.Ordinal)
+                        ? BackendTestMessages.Concat(
+                            BackendTestMessages.ExternalTableLoadRequest(firstFile, blockSize: 4096),
+                            BackendTestMessages.ExternalTableLoadRequest(secondFile, blockSize: 4096),
+                            BackendTestMessages.Success("INSERT 0 2"))
+                        : null,
+                OnClientData = capture.OnData,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+            capture.Clear();
+
+            using var command = connection.CreateCommand(sql);
+            if (asyncCommand)
+                await command.ExecuteNonQueryAsync();
+            else
+                command.ExecuteNonQuery();
+
+            byte[] captured = await capture.WaitForSequenceAsync(ExpectedLoadTransfer(secondContent));
+            Assert.Contains("FIRST-CONTENT-", Encoding.UTF8.GetString(captured), StringComparison.Ordinal);
+            Assert.Contains("SECOND-CONTENT-", Encoding.UTF8.GetString(captured), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LoadRequestForMissingFile_FailsAndFaultsConnection(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "missing_load.dat");
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                "USING (REMOTESOURCE 'jdbc' DELIMITER '|')";
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("missing_load.dat", StringComparison.Ordinal)
+                    ? BackendTestMessages.ExternalTableLoadRequest(file, blockSize: 4096)
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = asyncCommand
+                ? await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync())
+                : Assert.Throws<NetezzaException>(() => command.ExecuteNonQuery());
+
+            Assert.Contains("Error opening file", error.Message, StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+            using var followUp = connection.CreateCommand("SELECT 1");
+            var reuseError = Assert.Throws<NetezzaException>(() => followUp.ExecuteNonQuery());
+            Assert.Contains("reconnect is required", reuseError.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, 4, 0)]
+    [InlineData(false, 4, 8)]
+    [InlineData(true, 4, 10)]
+    [InlineData(true, 4096, 5000)]
+    public async Task LoadStreamsFileInBlocksMatchingTheRequestedBlockSize(
+        bool asyncCommand, int blockSize, int fileSize)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "blocks.dat");
+            byte[] content = new byte[fileSize];
+            for (int index = 0; index < content.Length; index++)
+                content[index] = (byte)(index * 31);
+            File.WriteAllBytes(file, content);
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                "USING (REMOTESOURCE 'jdbc' DELIMITER '|')";
+            var capture = new ClientByteCapture();
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("blocks.dat", StringComparison.Ordinal)
+                    ? BackendTestMessages.Concat(
+                        BackendTestMessages.ExternalTableLoadRequest(file, blockSize: blockSize),
+                        BackendTestMessages.Success("INSERT 0 1"))
+                    : null,
+                OnClientData = capture.OnData,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+            capture.Clear();
+
+            using var command = connection.CreateCommand(sql);
+            if (asyncCommand)
+                await command.ExecuteNonQueryAsync();
+            else
+                command.ExecuteNonQuery();
+
+            byte[] expected = ExpectedLoadTransfer(content, blockSize);
+            byte[] captured = await capture.WaitForSequenceAsync(expected);
+            Assert.True(captured.Length >= expected.Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task OverlongLogFileName_IsRefused()
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "source.dat");
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}')";
+            string overlongName = new('a', 33 * 1024);
+            byte[] log = BackendTestMessages.ExternalTableFileTransferLog(
+                root,
+                overlongName,
+                1,
+                Encoding.UTF8.GetBytes("data"));
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
+                    ? log
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync());
+
+            Assert.Contains("longer than 32768 bytes", error.Message, StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnloadErrorDuringTransfer_CleansUpCreatedFileAndFaultsConnection(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "failed_unload.dat");
+            string sql =
+                $"CREATE EXTERNAL TABLE '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}') AS SELECT 1";
+            byte[] response = BackendTestMessages.Concat(
+                BackendTestMessages.ExternalTableUnloadRequest(file),
+                BackendTestMessages.ExternalTableUnloadError("synthetic unload failure", "TARGET"));
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("failed_unload.dat", StringComparison.Ordinal)
+                    ? response
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = asyncCommand
+                ? await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync())
+                : Assert.Throws<NetezzaException>(() => command.ExecuteNonQuery());
+
+            Assert.Contains("Unload error: synthetic unload failure", error.Message, StringComparison.Ordinal);
+            Assert.False(File.Exists(file));
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+            using var followUp = connection.CreateCommand("SELECT 1");
+            var reuseError = Assert.Throws<NetezzaException>(() => followUp.ExecuteNonQuery());
+            Assert.Contains("reconnect is required", reuseError.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task MatchingUnload_WritesFileInsideLocalDataDir(bool asyncCommand)
     {
         string root = NewTempDir();
@@ -785,10 +1013,10 @@ public sealed class ExternalTransferSecurityTests
         string serverDir = NewTempDir();
         try
         {
-            string file = Path.Combine(root, "target.dat");
+            string file = Path.Combine(root, "source.dat");
             string sql =
-                $"CREATE EXTERNAL TABLE '{file}' " +
-                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{serverDir}') AS SELECT 1";
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{serverDir}')";
             byte[] log = BackendTestMessages.Concat(
                 BackendTestMessages.ExternalTableFileTransferLog(
                     serverDir,
@@ -796,10 +1024,10 @@ public sealed class ExternalTransferSecurityTests
                     1,
                     Encoding.UTF8.GetBytes("line-one\n"),
                     Encoding.UTF8.GetBytes("line-two\n")),
-                BackendTestMessages.Success("CREATE EXTERNAL TABLE"));
+                BackendTestMessages.Success("INSERT 0 1"));
             var options = new NzReplayOptions
             {
-                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
                     ? log
                     : null,
             };
@@ -835,20 +1063,20 @@ public sealed class ExternalTransferSecurityTests
         string root = NewTempDir();
         try
         {
-            string file = Path.Combine(root, "target.dat");
+            string file = Path.Combine(root, "source.dat");
             string sql =
-                $"CREATE EXTERNAL TABLE '{file}' " +
-                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}') AS SELECT 1";
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}')";
             byte[] log = BackendTestMessages.Concat(
                 BackendTestMessages.ExternalTableFileTransferLog(
                     root,
                     "job",
                     logType,
                     Encoding.UTF8.GetBytes("data")),
-                BackendTestMessages.Success("CREATE EXTERNAL TABLE"));
+                BackendTestMessages.Success("INSERT 0 1"));
             var options = new NzReplayOptions
             {
-                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
                     ? log
                     : null,
             };
@@ -870,15 +1098,66 @@ public sealed class ExternalTransferSecurityTests
         }
     }
 
-    [Fact]
-    public async Task ExistingLogFile_IsPreservedAndFreshSuffixIsUsed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImportAllowsBothLogAndBadFilesForOneStatement(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "source.dat");
+            string sql =
+                $"CREATE TABLE TARGET AS SELECT * FROM EXTERNAL '{file}' (ID INT) " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{root}' MAXERRORS 10)";
+            byte[] response = BackendTestMessages.Concat(
+                BackendTestMessages.ExternalTableFileTransferLog(
+                    root,
+                    "import_job",
+                    1,
+                    Encoding.UTF8.GetBytes("log-data")),
+                BackendTestMessages.ExternalTableFileTransferLog(
+                    root,
+                    "import_job",
+                    2,
+                    Encoding.UTF8.GetBytes("bad-data")),
+                BackendTestMessages.Success("CREATE TABLE"));
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
+                    ? response
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            if (asyncCommand)
+                await command.ExecuteNonQueryAsync();
+            else
+                command.ExecuteNonQuery();
+
+            Assert.Equal("log-data", File.ReadAllText(Path.Combine(root, "import_job.nzlog")));
+            Assert.Equal("bad-data", File.ReadAllText(Path.Combine(root, "import_job.nzbad")));
+            Assert.Equal(2, Directory.GetFileSystemEntries(root).Length);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LogTransferForExportStatement_IsAcceptedWhenLogDirDeclared(bool asyncCommand)
     {
         string root = NewTempDir();
         try
         {
             string file = Path.Combine(root, "target.dat");
-            string existing = Path.Combine(root, "job.nzlog");
-            File.WriteAllText(existing, "original");
             string sql =
                 $"CREATE EXTERNAL TABLE '{file}' " +
                 $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}') AS SELECT 1";
@@ -887,11 +1166,55 @@ public sealed class ExternalTransferSecurityTests
                     root,
                     "job",
                     1,
-                    Encoding.UTF8.GetBytes("new")),
+                    Encoding.UTF8.GetBytes("data")),
                 BackendTestMessages.Success("CREATE EXTERNAL TABLE"));
             var options = new NzReplayOptions
             {
                 ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                    ? log
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            if (asyncCommand)
+                await command.ExecuteNonQueryAsync();
+            else
+                command.ExecuteNonQuery();
+
+            Assert.Equal("data", File.ReadAllText(Path.Combine(root, "job.nzlog")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ExistingLogFile_IsPreservedAndFreshSuffixIsUsed()
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "source.dat");
+            string existing = Path.Combine(root, "job.nzlog");
+            File.WriteAllText(existing, "original");
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}')";
+            byte[] log = BackendTestMessages.Concat(
+                BackendTestMessages.ExternalTableFileTransferLog(
+                    root,
+                    "job",
+                    1,
+                    Encoding.UTF8.GetBytes("new")),
+                BackendTestMessages.Success("INSERT 0 1"));
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
                     ? log
                     : null,
             };
@@ -912,26 +1235,30 @@ public sealed class ExternalTransferSecurityTests
         }
     }
 
-    [Fact]
-    public async Task LogTransferWithoutDeclaredLogDir_IsAcceptedWhenLocalDataDirIsSet()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LogTransferWithoutDeclaredLogDir_IsIgnoredWithoutWritingOrFaulting(bool asyncCommand)
     {
         string root = NewTempDir();
         try
         {
             string file = Path.Combine(root, "source.dat");
             string sql =
-                $"CREATE EXTERNAL TABLE '{file}' USING (REMOTESOURCE 'jdbc') AS SELECT 1";
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                "USING (REMOTESOURCE 'jdbc')";
             byte[] log = BackendTestMessages.Concat(
                 BackendTestMessages.ExternalTableFileTransferLog(
                     "C:\\server\\opposite\\dir",
                     "job",
                     1,
                     Encoding.UTF8.GetBytes("data")),
-                BackendTestMessages.Success("CREATE EXTERNAL TABLE"));
+                BackendTestMessages.Success("INSERT 0 1"));
             var options = new NzReplayOptions
             {
-                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
-                    ? log
+                ResponseOverride = (query, _) =>
+                    query.Contains("source.dat", StringComparison.Ordinal) ? log
+                    : query.Contains("SELECT 1", StringComparison.Ordinal) ? BackendTestMessages.Success("SELECT 1")
                     : null,
             };
 
@@ -940,11 +1267,399 @@ public sealed class ExternalTransferSecurityTests
             connection.Open();
 
             using var command = connection.CreateCommand(sql);
-            command.ExecuteNonQuery();
+            if (asyncCommand)
+                await command.ExecuteNonQueryAsync();
+            else
+                command.ExecuteNonQuery();
 
-            string localLog = Path.Combine(root, "job.nzlog");
-            Assert.True(File.Exists(localLog));
-            Assert.Equal("data", File.ReadAllText(localLog));
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+            using var followUp = connection.CreateCommand("SELECT 1");
+            if (asyncCommand)
+                await followUp.ExecuteNonQueryAsync();
+            else
+                followUp.ExecuteNonQuery();
+            Assert.Contains(server.Queries, q => q.Contains("SELECT 1", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReaderErrorAfterUnloadRequest_CleansUpFileAndHandle(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "target.dat");
+            string sql =
+                $"CREATE EXTERNAL TABLE '{file}' USING (REMOTESOURCE 'jdbc') AS SELECT 1";
+            byte[] request = BackendTestMessages.ExternalTableUnloadRequest(file);
+            byte[] twice = BackendTestMessages.Concat(request, request);
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                    ? twice
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = asyncCommand
+                ? await Assert.ThrowsAsync<NetezzaException>(async () => await command.ExecuteReaderAsync())
+                : Assert.Throws<NetezzaException>(() => command.ExecuteReader());
+
+            Assert.Contains("already open", error.Message, StringComparison.Ordinal);
+            Assert.False(File.Exists(file));
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+            // The handle must already be closed even though the connection
+            // has not been closed.
+            File.WriteAllText(file, "probe");
+            File.Delete(file);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MalformedCreateExternalTableJoinUsing_DoesNotAuthorizeTransfer()
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "target.dat");
+            string sql =
+                $"CREATE EXTERNAL TABLE t AS SELECT a FROM x JOIN y " +
+                $"USING (REMOTESOURCE 'jdbc' DATAOBJECT('{file.Replace("'", "''", StringComparison.Ordinal)}'))";
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("CREATE EXTERNAL TABLE t", StringComparison.Ordinal)
+                    ? BackendTestMessages.ExternalTableUnloadRequest(file)
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync());
+
+            Assert.Contains("did not name an EXTERNAL table with REMOTESOURCE", error.Message, StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // ----- direction, replay and cleanup of accepted transfers -----
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnloadStatement_RefusesLoadFromTheSamePath(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "target.dat");
+            const string secret = "LOCAL-TOP-SECRET-DATA";
+            File.WriteAllText(file, secret);
+            string sql =
+                $"CREATE EXTERNAL TABLE '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}') AS SELECT 1";
+            var capture = new ClientByteCapture();
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                    ? BackendTestMessages.ExternalTableLoadRequest(file, blockSize: 4096)
+                    : null,
+                OnClientData = capture.OnData,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+            capture.Clear();
+
+            using var command = connection.CreateCommand(sql);
+            var error = asyncCommand
+                ? await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync())
+                : Assert.Throws<NetezzaException>(() => command.ExecuteNonQuery());
+
+            Assert.Contains("as a load source", error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                secret,
+                Encoding.UTF8.GetString(capture.Snapshot()),
+                StringComparison.Ordinal);
+            Assert.Equal(secret, File.ReadAllText(file));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LoadStatement_RefusesUnloadToTheSamePath(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "source.dat");
+            const string content = "LOCAL-SOURCE-DATA";
+            File.WriteAllText(file, content);
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                "USING (REMOTESOURCE 'jdbc')";
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
+                    ? BackendTestMessages.ExternalTableUnloadRequest(file)
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = asyncCommand
+                ? await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync())
+                : Assert.Throws<NetezzaException>(() => command.ExecuteNonQuery());
+
+            Assert.Contains("as an unload target", error.Message, StringComparison.Ordinal);
+            Assert.Equal(content, File.ReadAllText(file));
+            Assert.Single(Directory.GetFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameLoadPathRequestedTwice_IsRefused(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "load_probe.dat");
+            File.WriteAllText(file, "LOAD-DATA");
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                "USING (REMOTESOURCE 'jdbc')";
+            byte[] request = BackendTestMessages.ExternalTableLoadRequest(file, blockSize: 4096);
+            byte[] twice = BackendTestMessages.Concat(request, request);
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("load_probe.dat", StringComparison.Ordinal)
+                    ? twice
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = asyncCommand
+                ? await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync())
+                : Assert.Throws<NetezzaException>(() => command.ExecuteNonQuery());
+
+            Assert.Contains("already transferred the load source", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnloadOpenedButNeverFilled_LeavesNoFileAndReleasesHandle(bool asyncCommand)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "target.dat");
+            string sql =
+                $"CREATE EXTERNAL TABLE '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}') AS SELECT 1";
+            byte[] response = BackendTestMessages.Concat(
+                BackendTestMessages.ExternalTableUnloadRequest(file),
+                BackendTestMessages.Success("CREATE EXTERNAL TABLE"));
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                    ? response
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            if (asyncCommand)
+                await command.ExecuteNonQueryAsync();
+            else
+                command.ExecuteNonQuery();
+
+            Assert.False(File.Exists(file));
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+            // The handle must already be closed: creating the same path again
+            // (and removing it) must work while the connection is still open.
+            File.WriteAllText(file, "probe");
+            File.Delete(file);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("open-twice")]
+    [InlineData("complete-then-repeat")]
+    public async Task RepeatedUnloadForSamePath_IsRefusedAndCleansUp(string scenario)
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "target.dat");
+            string sql =
+                $"CREATE EXTERNAL TABLE '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}') AS SELECT 1";
+            byte[] first = BackendTestMessages.ExternalTableUnloadRequest(file);
+            byte[] second = scenario == "open-twice"
+                ? BackendTestMessages.ExternalTableUnloadRequest(file)
+                : BackendTestMessages.Concat(
+                    BackendTestMessages.ExternalTableUnloadData(Encoding.UTF8.GetBytes("data")),
+                    BackendTestMessages.ExternalTableUnloadRequest(file));
+            byte[] response = BackendTestMessages.Concat(first, second);
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("target.dat", StringComparison.Ordinal)
+                    ? response
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync());
+
+            Assert.Contains("already", error.Message, StringComparison.Ordinal);
+            if (scenario == "open-twice")
+            {
+                Assert.False(File.Exists(file));
+                Assert.Empty(Directory.GetFileSystemEntries(root));
+            }
+            else
+            {
+                // The first unload completed before the server repeated the
+                // request, so its file stays; a second write never happened.
+                Assert.Equal("data", File.ReadAllText(file));
+                Assert.Single(Directory.GetFileSystemEntries(root));
+            }
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task RepeatedLogFileRequest_IsRefused()
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "source.dat");
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}')";
+            byte[] log = BackendTestMessages.ExternalTableFileTransferLog(
+                root,
+                "job",
+                1,
+                Encoding.UTF8.GetBytes("data"));
+            byte[] response = BackendTestMessages.Concat(log, log);
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
+                    ? response
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync());
+
+            Assert.Contains("repeated the log file transfer", error.Message, StringComparison.Ordinal);
+            Assert.Single(Directory.GetFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MoreThanThreeLogFilesForOneStatement_IsRefused()
+    {
+        string root = NewTempDir();
+        try
+        {
+            string file = Path.Combine(root, "source.dat");
+            string sql =
+                $"INSERT INTO TARGET SELECT * FROM EXTERNAL '{file}' " +
+                $"USING (REMOTESOURCE 'jdbc' LOGDIR '{root}')";
+            byte[] Log(string name, int type) => BackendTestMessages.ExternalTableFileTransferLog(
+                root,
+                name,
+                type,
+                Encoding.UTF8.GetBytes(name));
+            byte[] response = BackendTestMessages.Concat(
+                Log("one", 1), Log("two", 2), Log("three", 3), Log("four", 1),
+                BackendTestMessages.Success("INSERT 0 1"));
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (query, _) => query.Contains("source.dat", StringComparison.Ordinal)
+                    ? response
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            using var command = connection.CreateCommand(sql);
+            var error = await Assert.ThrowsAsync<NetezzaException>(() => command.ExecuteNonQueryAsync());
+
+            Assert.Contains("maximum of 3", error.Message, StringComparison.Ordinal);
+            Assert.Equal(3, Directory.GetFileSystemEntries(root).Length);
         }
         finally
         {
@@ -1216,15 +1931,28 @@ public sealed class ExternalTransferSecurityTests
             _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown transfer kind."),
         };
 
-    private static byte[] ExpectedLoadTransfer(byte[] payload)
+    private static byte[] ExpectedLoadTransfer(byte[] payload, int blockSize = 4096)
     {
-        byte[] expected = new byte[16 + payload.Length];
-        BinaryPrimitives.WriteInt32BigEndian(expected.AsSpan(0, 4), 1); // client version
-        BinaryPrimitives.WriteInt32BigEndian(expected.AsSpan(4, 4), Core.EXTAB_SOCK_DATA);
-        BinaryPrimitives.WriteInt32BigEndian(expected.AsSpan(8, 4), payload.Length);
-        payload.CopyTo(expected.AsSpan(12));
-        BinaryPrimitives.WriteInt32BigEndian(expected.AsSpan(12 + payload.Length, 4), Core.EXTAB_SOCK_DONE);
-        return expected;
+        using var expected = new MemoryStream();
+        Span<byte> int32 = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(int32, 1); // client version
+        expected.Write(int32);
+
+        int offset = 0;
+        while (offset < payload.Length)
+        {
+            int chunkLength = Math.Min(blockSize, payload.Length - offset);
+            BinaryPrimitives.WriteInt32BigEndian(int32, Core.EXTAB_SOCK_DATA);
+            expected.Write(int32);
+            BinaryPrimitives.WriteInt32BigEndian(int32, chunkLength);
+            expected.Write(int32);
+            expected.Write(payload, offset, chunkLength);
+            offset += chunkLength;
+        }
+
+        BinaryPrimitives.WriteInt32BigEndian(int32, Core.EXTAB_SOCK_DONE);
+        expected.Write(int32);
+        return expected.ToArray();
     }
 
     private static string NewTempDir()

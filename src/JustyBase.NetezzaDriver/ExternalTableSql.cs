@@ -7,16 +7,21 @@ namespace JustyBase.NetezzaDriver;
 /// literal local paths it names. A server-provided transfer message is only
 /// honoured when the statement the driver just sent names an EXTERNAL table
 /// with REMOTESOURCE and the path the server names equals a literal from that
-/// statement. Without that gate a compromised server could name any file the
-/// client's user can read or write, in the answer to any statement.
+/// statement, in the direction the statement declares: a load source
+/// (<c>FROM EXTERNAL 'file'</c>) may only be sent to the server, an unload
+/// target (<c>CREATE EXTERNAL TABLE 'file'</c>) may only be written locally.
+/// Without that gate a compromised server could name any file the client's
+/// user can read or write, in the answer to any statement.
 /// </summary>
 /// <remarks>
 /// The scanner skips string literals, quoted identifiers, dollar-quoted
-/// strings, line comments and block comments, mirroring
+/// strings, line comments and (nested) block comments, mirroring
 /// <see cref="NzParameterHelper"/>: a word such as EXTERNAL inside a literal
-/// or a comment must not activate transfers. Unterminated constructs make the
-/// statement unparseable, and an unparseable statement never permits a
-/// transfer (fail closed).
+/// or a comment must not activate transfers. Only syntactically positioned
+/// constructs count: an EXTERNAL column in a WHERE clause or a
+/// DATAOBJECT(...) call elsewhere in the statement does not name a file.
+/// Unterminated constructs make the statement unparseable, and an unparseable
+/// statement never permits a transfer (fail closed).
 /// </remarks>
 internal static class ExternalTableSql
 {
@@ -45,72 +50,97 @@ internal static class ExternalTableSql
 
     internal sealed class Analysis
     {
-        internal static readonly Analysis None = new(false, false, [], [], unparseable: false);
+        internal static readonly Analysis None = new(false, [], [], [], unparseable: false);
 
-        private readonly bool _hasExternal;
-        private readonly bool _hasRemoteSource;
+        private readonly bool _hasActiveTransfer;
         private readonly bool _unparseable;
-        private readonly string[] _paths;
+        private readonly string[] _loadPaths;
+        private readonly string[] _unloadPaths;
         private readonly string[] _logDirectories;
 
         internal Analysis(
-            bool hasExternal,
-            bool hasRemoteSource,
-            string[] paths,
+            bool hasActiveTransfer,
+            string[] loadPaths,
+            string[] unloadPaths,
             string[] logDirectories,
             bool unparseable)
         {
-            _hasExternal = hasExternal;
-            _hasRemoteSource = hasRemoteSource;
-            _paths = paths;
+            _hasActiveTransfer = hasActiveTransfer;
+            _loadPaths = loadPaths;
+            _unloadPaths = unloadPaths;
             _logDirectories = logDirectories;
             _unparseable = unparseable;
         }
 
         /// <summary>
-        /// True when the statement names an EXTERNAL table with REMOTESOURCE
-        /// and was fully parseable, so the server may answer with a transfer.
+        /// Whether the active construct named a LOGDIR at all. A server log
+        /// transfer without a declared LOGDIR is drained and ignored rather
+        /// than treated as a protocol fault; nothing is written locally.
         /// </summary>
-        internal bool AllowsTransfer => !_unparseable && _hasExternal && _hasRemoteSource;
+        internal bool HasDeclaredLogDirectory => _logDirectories.Length > 0;
 
         /// <summary>
-        /// Whether <paramref name="serverPath"/> is one of the literal paths
-        /// the statement named (raw or normalised comparison).
+        /// True when a fully parseable construct names an EXTERNAL table with
+        /// REMOTESOURCE, so the server may answer with a transfer for a path
+        /// declared in that construct.
         /// </summary>
-        internal bool MatchesPath(string serverPath) => Matches(serverPath, _paths);
+        internal bool AllowsTransfer => !_unparseable && _hasActiveTransfer;
+
+        /// <summary>Whether <paramref name="serverPath"/> is a declared load source.</summary>
+        internal bool MatchesLoadPath(string? serverPath)
+            => !_unparseable && MatchPathIndex(serverPath, _loadPaths) >= 0;
+
+        /// <summary>Whether <paramref name="serverPath"/> is a declared unload target.</summary>
+        internal bool MatchesUnloadPath(string? serverPath)
+            => !_unparseable && MatchPathIndex(serverPath, _unloadPaths) >= 0;
+
+        /// <summary>Whether <paramref name="serverPath"/> is any declared path (load or unload).</summary>
+        internal bool MatchesPath(string? serverPath)
+            => !_unparseable && (MatchPathIndex(serverPath, _loadPaths) >= 0
+                || MatchPathIndex(serverPath, _unloadPaths) >= 0);
+
+        internal int MatchLoadPathIndex(string? serverPath)
+            => _unparseable ? -1 : MatchPathIndex(serverPath, _loadPaths);
+
+        internal int MatchUnloadPathIndex(string? serverPath)
+            => _unparseable ? -1 : MatchPathIndex(serverPath, _unloadPaths);
+
+        internal int MatchLogDirectoryIndex(string? serverLogDirectory)
+            => _unparseable ? -1 : MatchPathIndex(serverLogDirectory, _logDirectories);
 
         /// <summary>
-        /// Whether <paramref name="serverLogDirectory"/> matches a LOGDIR the
-        /// statement declared. A statement without LOGDIR accepts any server
-        /// log directory: the log file is written inside LocalDataDir, never
-        /// at the server's directory.
+        /// Whether the active construct declared a matching LOGDIR (for either
+        /// an import or an export). A statement without LOGDIR accepts no
+        /// server log directory: the server cannot pick log locations (or
+        /// write logs at all) on its own.
         /// </summary>
-        internal bool MatchesLogDirectory(string serverLogDirectory)
-            => _logDirectories.Length == 0 || Matches(serverLogDirectory, _logDirectories);
+        internal bool MatchesLogDirectory(string? serverLogDirectory)
+            => MatchLogDirectoryIndex(serverLogDirectory) >= 0;
 
-        private static bool Matches(string serverValue, string[] declared)
+        private static int MatchPathIndex(string? serverValue, string[] declared)
         {
-            if (declared.Length == 0)
-                return false;
+            if (serverValue is null || declared.Length == 0)
+                return -1;
 
             StringComparison comparison = OperatingSystem.IsWindows()
                 ? StringComparison.OrdinalIgnoreCase
                 : StringComparison.Ordinal;
 
-            foreach (string candidate in declared)
+            for (int index = 0; index < declared.Length; index++)
             {
+                string candidate = declared[index];
                 if (string.Equals(candidate, serverValue, comparison))
-                    return true;
+                    return index;
 
                 if (TryNormalize(candidate, out string declaredFull)
                     && TryNormalize(serverValue, out string serverFull)
                     && string.Equals(declaredFull, serverFull, comparison))
                 {
-                    return true;
+                    return index;
                 }
             }
 
-            return false;
+            return -1;
         }
 
         private static bool TryNormalize(string path, out string normalized)
@@ -129,6 +159,13 @@ internal static class ExternalTableSql
         }
     }
 
+    private sealed class OptionValues
+    {
+        internal bool HasRemoteSource;
+        internal List<string> DataObjects = [];
+        internal List<string> LogDirectories = [];
+    }
+
     internal static Analysis Analyze(string? sql)
     {
         if (string.IsNullOrEmpty(sql))
@@ -144,97 +181,349 @@ internal static class ExternalTableSql
 
         List<Token>? tokens = Tokenize(sql, out bool unparseable);
         if (tokens is null || unparseable)
-            return new Analysis(false, false, [], [], unparseable: true);
+            return new Analysis(false, [], [], [], unparseable: true);
 
-        bool hasExternal = false;
-        bool hasRemoteSource = false;
-        var paths = new List<string>(4);
+        bool hasActiveTransfer = false;
+        var loadPaths = new List<string>(4);
+        var unloadPaths = new List<string>(4);
         var logDirectories = new List<string>(2);
 
         for (int index = 0; index < tokens.Count; index++)
         {
             Token token = tokens[index];
-            if (token.Kind != TokenKind.Word)
+            if (token.Kind != TokenKind.Word || HasQualifier(tokens, index))
                 continue;
 
-            switch (token.Value.ToUpperInvariant())
+            if (token.Value.Equals("CREATE", StringComparison.OrdinalIgnoreCase)
+                && index + 2 < tokens.Count
+                && IsWord(tokens[index + 1], "EXTERNAL")
+                && IsWord(tokens[index + 2], "TABLE"))
             {
-                case "EXTERNAL":
-                    hasExternal = true;
-                    if (index + 1 < tokens.Count
-                        && tokens[index + 1].Kind == TokenKind.Word
-                        && tokens[index + 1].Value.Equals("TABLE", StringComparison.OrdinalIgnoreCase))
-                    {
-                        // CREATE EXTERNAL TABLE 'file' ... (unload target).
-                        if (StringAfter(tokens, index + 2) is { } tablePath)
-                            paths.Add(tablePath);
-                    }
-                    else if (StringAfter(tokens, index + 1) is { } loadPath)
-                    {
-                        // ... FROM EXTERNAL 'file' ... (load source).
-                        paths.Add(loadPath);
-                    }
-                    break;
-
-                case "REMOTESOURCE":
-                    hasRemoteSource = true;
-                    break;
-
-                case "DATAOBJECT":
-                    // DATAOBJECT('file') names the same client-side file in the
-                    // newer external-table syntax; only relevant with
-                    // REMOTESOURCE, which AllowsTransfer already requires.
-                    if (StringAfter(tokens, index + 1) is { } dataObjectPath)
-                        paths.Add(dataObjectPath);
-                    break;
-
-                case "LOGDIR":
-                    if (StringAfter(tokens, index + 1) is { } logDirectory)
-                        logDirectories.Add(logDirectory);
-                    else if (BareValueAfter(sql, tokens, index + 1) is { } bareLogDirectory)
-                        logDirectories.Add(bareLogDirectory);
-                    break;
+                ParseConstruct(
+                    sql, tokens, index + 3, isCreate: true,
+                    ref hasActiveTransfer, loadPaths, unloadPaths, logDirectories);
+            }
+            else if (token.Value.Equals("FROM", StringComparison.OrdinalIgnoreCase)
+                && index + 1 < tokens.Count
+                && IsWord(tokens[index + 1], "EXTERNAL"))
+            {
+                ParseConstruct(
+                    sql, tokens, index + 2, isCreate: false,
+                    ref hasActiveTransfer, loadPaths, unloadPaths, logDirectories);
             }
         }
 
-        if (!hasExternal && !hasRemoteSource)
-            return Analysis.None;
+        if (!hasActiveTransfer)
+            return new Analysis(false, [], [], [], unparseable: false);
 
-        return new Analysis(hasExternal, hasRemoteSource, paths.ToArray(), logDirectories.ToArray(), unparseable: false);
+        return new Analysis(
+            hasActiveTransfer,
+            loadPaths.ToArray(),
+            unloadPaths.ToArray(),
+            logDirectories.ToArray(),
+            unparseable: false);
     }
 
-    private static string? StringAfter(List<Token> tokens, int index)
+    private static void ParseConstruct(
+        string sql,
+        List<Token> tokens,
+        int targetIndex,
+        bool isCreate,
+        ref bool hasActiveTransfer,
+        List<string> loadPaths,
+        List<string> unloadPaths,
+        List<string> logDirectories)
     {
-        if (index >= tokens.Count)
-            return null;
+        if (targetIndex >= tokens.Count)
+            return;
 
-        Token token = tokens[index];
-        if (token.Kind == TokenKind.String)
-            return token.Value;
-
-        // One optional '=' or '(' before the literal: LOGDIR = 'x',
-        // DATAOBJECT('x').
-        if (token.Kind == TokenKind.Other && (token.Value == "=" || token.Value == "("))
+        // Grammar supported here:
+        //   CREATE EXTERNAL TABLE [name] 'file' [(cols)] USING (...) AS ...
+        //   CREATE EXTERNAL TABLE name [(cols) | SAMEAS table] USING (...)
+        //   ... FROM EXTERNAL [name] 'file' [(cols)] USING (...)
+        // The target and its optional shape must appear immediately (aside
+        // from whitespace/comments) before USING; arbitrary SQL text between
+        // them must not turn a malformed statement into a transfer.
+        string? targetPath = null;
+        int cursor = targetIndex;
+        if (isCreate)
         {
-            if (index + 1 < tokens.Count && tokens[index + 1].Kind == TokenKind.String)
-                return tokens[index + 1].Value;
+            if (tokens[cursor].Kind == TokenKind.String)
+            {
+                targetPath = tokens[cursor].Value;
+                cursor++;
+                if (!TrySkipOptionalColumnList(tokens, ref cursor))
+                    return;
+            }
+            else
+            {
+                if (!TryReadQualifiedIdentifier(tokens, ref cursor))
+                    return;
+
+                if (cursor < tokens.Count && tokens[cursor].Kind == TokenKind.String)
+                {
+                    // Optional [name] before the literal path (unload form).
+                    targetPath = tokens[cursor].Value;
+                    cursor++;
+                    if (!TrySkipOptionalColumnList(tokens, ref cursor))
+                        return;
+                }
+                else if (cursor < tokens.Count && IsWord(tokens[cursor], "SAMEAS"))
+                {
+                    cursor++;
+                    if (!TryReadQualifiedIdentifier(tokens, ref cursor))
+                        return;
+                }
+                else if (!TrySkipOptionalColumnList(tokens, ref cursor))
+                {
+                    return;
+                }
+            }
+        }
+        else
+        {
+            if (tokens[cursor].Kind == TokenKind.String)
+            {
+                targetPath = tokens[cursor].Value;
+                cursor++;
+            }
+            else if (TryReadQualifiedIdentifier(tokens, ref cursor))
+            {
+                if (cursor < tokens.Count && tokens[cursor].Kind == TokenKind.String)
+                {
+                    // Optional name before the literal path (load form).
+                    targetPath = tokens[cursor].Value;
+                    cursor++;
+                }
+                // A bare name is not a path literal and authorizes no path;
+                // it is kept for compatibility with existing statements.
+            }
+            else
+            {
+                return;
+            }
+
+            if (!TrySkipOptionalColumnList(tokens, ref cursor))
+                return;
         }
 
-        return null;
+        if (cursor >= tokens.Count || !IsWord(tokens[cursor], "USING"))
+            return;
+        if (cursor + 1 >= tokens.Count || !IsOther(tokens[cursor + 1], "("))
+            return;
+
+        int openIndex = cursor + 1;
+        int closeIndex = FindMatchingParen(tokens, openIndex);
+        if (closeIndex < 0)
+            return;
+
+        var options = ParseOptions(sql, tokens, openIndex + 1, closeIndex);
+        if (!options.HasRemoteSource)
+            return;
+
+        hasActiveTransfer = true;
+        List<string> paths = isCreate ? unloadPaths : loadPaths;
+        if (targetPath is not null)
+            paths.Add(targetPath);
+        paths.AddRange(options.DataObjects);
+        logDirectories.AddRange(options.LogDirectories);
     }
 
-    private static string? BareValueAfter(string sql, List<Token> tokens, int index)
+    // Reads one identifier or a dotted identifier path (schema.table,
+    // database.schema.table, quoted identifiers). Returns false without
+    // consuming anything when the tokens are not a valid identifier path.
+    private static bool TryReadQualifiedIdentifier(List<Token> tokens, ref int cursor)
+    {
+        if (!IsIdentifierPart(tokens, cursor))
+            return false;
+
+        int next = cursor + 1;
+        while (next < tokens.Count && IsOther(tokens[next], "."))
+        {
+            if (!IsIdentifierPart(tokens, next + 1))
+                return false;
+            next += 2;
+        }
+
+        cursor = next;
+        return true;
+    }
+
+    private static bool IsIdentifierPart(List<Token> tokens, int index)
     {
         if (index >= tokens.Count)
-            return null;
+            return false;
 
-        int start = tokens[index].Start;
-        int end = start;
-        while (end < sql.Length && !char.IsWhiteSpace(sql[end]) && sql[end] is not (')' or ',' or ';'))
-            end++;
+        Token token = tokens[index];
+        if (token.Kind == TokenKind.Word)
+            return !IsWord(token, "USING") && !IsWord(token, "SAMEAS");
 
-        return end > start ? sql[start..end] : null;
+        // Quoted identifier (the tokenizer stores it as Other with no value).
+        return token.Kind == TokenKind.Other && token.Value.Length == 0 && token.Start < token.End;
     }
+
+    // Skips one optional parenthesized column-definition list. Returns false
+    // when the list is unterminated.
+    private static bool TrySkipOptionalColumnList(List<Token> tokens, ref int cursor)
+    {
+        if (cursor < tokens.Count && IsOther(tokens[cursor], "("))
+        {
+            int close = FindMatchingParen(tokens, cursor);
+            if (close < 0)
+                return false;
+            cursor = close + 1;
+        }
+
+        return true;
+    }
+
+    private static OptionValues ParseOptions(string sql, List<Token> tokens, int start, int end)
+    {
+        var options = new OptionValues();
+        int depth = 0;
+        for (int index = start; index < end; index++)
+        {
+            Token token = tokens[index];
+            if (token.Kind == TokenKind.Other)
+            {
+                if (token.Value == "(")
+                    depth++;
+                else if (token.Value == ")" && depth > 0)
+                    depth--;
+                continue;
+            }
+
+            if (depth != 0 || token.Kind != TokenKind.Word)
+                continue;
+
+            if (token.Value.Equals("REMOTESOURCE", StringComparison.OrdinalIgnoreCase))
+            {
+                options.HasRemoteSource = true;
+            }
+            else if (token.Value.Equals("LOGDIR", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryReadOptionValue(sql, tokens, index + 1, end, out string? value, out int next))
+                {
+                    options.LogDirectories.Add(value!);
+                    index = next - 1;
+                }
+            }
+            else if (token.Value.Equals("DATAOBJECT", StringComparison.OrdinalIgnoreCase))
+            {
+                if (TryReadStringValue(tokens, index + 1, end, out string? value, out int next))
+                {
+                    options.DataObjects.Add(value!);
+                    index = next - 1;
+                }
+            }
+        }
+
+        return options;
+    }
+
+    private static bool TryReadOptionValue(
+        string sql,
+        List<Token> tokens,
+        int index,
+        int end,
+        out string? value,
+        out int next)
+    {
+        value = null;
+        next = index;
+        if (index >= end)
+            return false;
+
+        if (IsOther(tokens[index], "="))
+            index++;
+        if (index >= end)
+            return false;
+
+        if (tokens[index].Kind == TokenKind.String)
+        {
+            value = tokens[index].Value;
+            next = index + 1;
+            return true;
+        }
+
+        // Bare value: scan the source text up to a delimiter, staying inside
+        // the option list.
+        int start = tokens[index].Start;
+        int limit = tokens[end].Start;
+        int position = start;
+        while (position < limit
+            && !char.IsWhiteSpace(sql[position])
+            && sql[position] is not (')' or ',' or ';'))
+        {
+            position++;
+        }
+
+        if (position <= start)
+            return false;
+
+        value = sql[start..position];
+        next = index + 1;
+        while (next < end && tokens[next].Start < position)
+            next++;
+        return true;
+    }
+
+    private static bool TryReadStringValue(
+        List<Token> tokens,
+        int index,
+        int end,
+        out string? value,
+        out int next)
+    {
+        value = null;
+        next = index;
+        if (index >= end)
+            return false;
+
+        if (IsOther(tokens[index], "=") || IsOther(tokens[index], "("))
+            index++;
+        if (index >= end || tokens[index].Kind != TokenKind.String)
+            return false;
+
+        value = tokens[index].Value;
+        next = index + 1;
+        return true;
+    }
+
+    private static int FindMatchingParen(List<Token> tokens, int openIndex)
+    {
+        int depth = 0;
+        for (int index = openIndex; index < tokens.Count; index++)
+        {
+            Token token = tokens[index];
+            if (token.Kind != TokenKind.Other)
+                continue;
+
+            if (token.Value == "(")
+                depth++;
+            else if (token.Value == ")")
+            {
+                depth--;
+                if (depth == 0)
+                    return index;
+            }
+            else if (token.Value == ";" && depth == 1)
+            {
+                return -1;
+            }
+        }
+
+        return -1;
+    }
+
+    private static bool HasQualifier(List<Token> tokens, int index)
+        => index > 0 && tokens[index - 1].Kind == TokenKind.Other && tokens[index - 1].Value == ".";
+
+    private static bool IsWord(Token token, string word)
+        => token.Kind == TokenKind.Word && token.Value.Equals(word, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsOther(Token token, string value)
+        => token.Kind == TokenKind.Other && token.Value == value;
 
     private static List<Token>? Tokenize(string sql, out bool unparseable)
     {
@@ -319,7 +608,7 @@ internal static class ExternalTableSql
                     return null;
                 }
 
-                // A quoted identifier is never a file path literal.
+                // A quoted identifier is never a keyword or a path literal.
                 tokens.Add(new Token(TokenKind.Other, string.Empty, start, index));
                 continue;
             }
@@ -334,14 +623,33 @@ internal static class ExternalTableSql
 
             if (current == '/' && index + 1 < length && sql[index + 1] == '*')
             {
-                int close = sql.IndexOf("*/", index + 2, StringComparison.Ordinal);
-                if (close < 0)
+                // Netezza/PostgreSQL block comments nest.
+                index += 2;
+                int depth = 1;
+                while (index < length && depth > 0)
+                {
+                    if (index + 1 < length && sql[index] == '/' && sql[index + 1] == '*')
+                    {
+                        depth++;
+                        index += 2;
+                    }
+                    else if (index + 1 < length && sql[index] == '*' && sql[index + 1] == '/')
+                    {
+                        depth--;
+                        index += 2;
+                    }
+                    else
+                    {
+                        index++;
+                    }
+                }
+
+                if (depth != 0)
                 {
                     unparseable = true;
                     return null;
                 }
 
-                index = close + 2;
                 continue;
             }
 

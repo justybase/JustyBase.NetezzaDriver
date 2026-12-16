@@ -166,13 +166,27 @@ A server-requested transfer is accepted only for the statement the driver has
 just sent, and only when all of the following hold:
 
 - the statement, parsed as SQL (string literals, quoted identifiers,
-  dollar-quoted strings and comments are ignored for keyword purposes),
-  names an `EXTERNAL` table together with `REMOTESOURCE`;
-- the server-named path equals a literal path in that statement:
-  `CREATE EXTERNAL TABLE '...'`, `FROM EXTERNAL '...'` or
-  `DATAOBJECT('...')` (`NzBulkCopy` instead names its generated
+  dollar-quoted strings, line comments and nested block comments are ignored
+  for keyword purposes), contains an actual external-table construct with
+  `REMOTESOURCE` inside that construct's `USING (...)` option list:
+  `CREATE EXTERNAL TABLE [name] '...' ... USING (...) AS ...`,
+  `CREATE EXTERNAL TABLE name [(cols) | SAMEAS table] USING (...)`,
+  `FROM EXTERNAL [name] '...' ... USING (...)` or
+  `CREATE TABLE ... AS SELECT ... FROM EXTERNAL '...' ... USING (...)`. The
+  target, optional column list/`SAMEAS` clause and `USING (...)` must follow
+  the external-table grammar directly; unrelated tokens or clauses in
+  between do not count. `EXTERNAL`/`REMOTESOURCE` column names,
+  `WHERE EXTERNAL = '...'`, or a `DATAOBJECT(...)` call elsewhere in the
+  statement do not count;
+- the direction is bound to the construct: `FROM EXTERNAL '...'` authorizes
+  only a load source (the file may be sent to the server), and
+  `CREATE EXTERNAL TABLE '...'` only an unload target (the file may be written
+  locally). Each declared path can be used at most once per statement;
+- the server-named path equals a literal path in that construct:
+  `CREATE EXTERNAL TABLE '...'`, `FROM EXTERNAL '...'` or a `DATAOBJECT('...')`
+  option inside its `USING (...)` (`NzBulkCopy` instead names its generated
   `NZ_BULK_<guid>` marker). The comparison is raw or after full-path
-  normalisation — case-insensitive on Windows, ordinal elsewhere. A statement
+  normalisation - case-insensitive on Windows, ordinal elsewhere. A statement
   that references an external source only by a bare name authorizes no path
   and fails closed;
 - for ordinary files, `LocalDataDir` is configured and the target is inside
@@ -184,13 +198,18 @@ just sent, and only when all of the following hold:
   drive/stream colon or `..`), which needs no `LocalDataDir`. Other prefixes
   such as `\\.\C:\...`, `\\?\...`, `//./...` and `//?/...` are refused.
 
-Log files follow the same statement gate. The file is always written inside
-`LocalDataDir`, never at the server's directory. If the statement declares
-`LOGDIR`, the server-named log directory must match it; if it declares none,
-any server directory is accepted but still only used for that check. The
-server-supplied log name must be one simple file name (no path separators,
-drive/stream colon, `..` or NUL), and the log type must be `1` (`.nzlog`),
-`2` (`.nzbad`) or `3` (`.nzstats`).
+Log files follow the same statement gate for both import/load (`FROM EXTERNAL`)
+and export/unload (`CREATE EXTERNAL TABLE ... AS`) constructs. A log file is
+always written inside `LocalDataDir`, never at the server's directory. The
+active construct must declare `LOGDIR` in its `USING (...)` options and the
+server-named log directory must match it. A server log transfer for a
+statement without `LOGDIR` is drained and ignored: no file is written, and
+the connection is not faulted. When `LOGDIR` is declared, the server-supplied
+log name must be one simple file name (no path separators, drive/stream
+colon, `..` or NUL), the log type must be `1` (`.nzlog`), `2` (`.nzbad`) or
+`3` (`.nzstats`), the same `(name, type)` can be transferred only once per
+statement, and at most three log files are accepted for one statement.
+Server-supplied file names are length-bounded.
 
 `NzBulkCopy` is the in-memory exception: its rows stream from memory under the
 generated marker and need no `LocalDataDir`; a server unload request during a
@@ -204,9 +223,11 @@ Close it and reconnect instead of retrying on the same connection.
 Symbolic links and reparse points are refused for unload targets, load
 sources and log files in all modes. Load `.nzlog`/`.nzbad`/`.nzstats` files
 are never overwritten: a taken name gets a `.2`/`.3` suffix with a warning.
-When an unload fails, a target file created exclusively by that statement
-is removed again (overwrite-mode targets, pre-existing files and log files
-are never removed).
+When an unload fails, or an unload request opens a target that is never
+filled before the statement completes (or the connection closes), the stream
+is closed and a target file created exclusively by that statement is removed
+again (overwrite-mode targets, pre-existing files and log files are never
+removed).
 
 ## Examples
 

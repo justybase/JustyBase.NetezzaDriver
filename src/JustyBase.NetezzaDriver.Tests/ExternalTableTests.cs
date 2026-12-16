@@ -15,7 +15,14 @@ public class ExternalTableTests : IDisposable
     public ExternalTableTests()
     {
         Directory.CreateDirectory(TempDir);
-        string connectionString = new NzConnectionStringBuilder
+        _connection = new NzConnection(CreateConnectionString());
+        _connection.Open(ClientTypeId.SqlJdbc);
+        _command = (NzCommand)_connection.CreateCommand();
+    }
+
+    private static string CreateConnectionString(Action<NzConnectionStringBuilder>? configure = null)
+    {
+        var builder = new NzConnectionStringBuilder
         {
             UserName = Config.UserName,
             Password = Config.Password,
@@ -23,10 +30,9 @@ public class ExternalTableTests : IDisposable
             Port = Config.Port,
             Database = Config.DbName,
             LocalDataDir = TempDir,
-        }.ConnectionString;
-        _connection = new NzConnection(connectionString);
-        _connection.Open(ClientTypeId.SqlJdbc);
-        _command = (NzCommand)_connection.CreateCommand();
+        };
+        configure?.Invoke(builder);
+        return builder.ConnectionString;
     }
 
     public void Dispose()
@@ -286,6 +292,327 @@ public class ExternalTableTests : IDisposable
     }
 
     [Fact(Timeout = 30000)]
+    public async Task ShouldRoundTripNullsAndScalarTypesThroughExternalFile()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath("cs_et_edge_values.dat");
+
+        try
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+            _command.CommandText = "DROP TABLE CS_ET_EDGE_DST IF EXISTS";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText =
+                "CREATE TEMP TABLE CS_ET_EDGE_SRC " +
+                "(ID INT, NAME VARCHAR(50), AMOUNT NUMERIC(10,2), DT DATE, TS TIMESTAMP)";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                "INSERT INTO CS_ET_EDGE_SRC VALUES " +
+                "(1, 'plain', -12.50, CAST('2024-02-29' AS DATE), CAST('2024-02-29 13:45:01' AS TIMESTAMP))";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                "INSERT INTO CS_ET_EDGE_SRC VALUES " +
+                "(2, NULL, 0.00, NULL, NULL)";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                "INSERT INTO CS_ET_EDGE_SRC VALUES " +
+                "(3, 'it''s fine', NULL, CAST('1999-12-31' AS DATE), CAST('1999-12-31 23:59:59' AS TIMESTAMP))";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText =
+                @$"CREATE EXTERNAL TABLE '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' NULLVALUE 'NULL' LOGDIR '{TempDir}') " +
+                "AS SELECT * FROM CS_ET_EDGE_SRC";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            Assert.True(File.Exists(testFile));
+            Assert.True(new FileInfo(testFile).Length > 0);
+
+            _command.CommandText =
+                "CREATE TEMP TABLE CS_ET_EDGE_DST " +
+                "(ID INT, NAME VARCHAR(50), AMOUNT NUMERIC(10,2), DT DATE, TS TIMESTAMP)";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                @$"INSERT INTO CS_ET_EDGE_DST SELECT * FROM EXTERNAL '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' NULLVALUE 'NULL' LOGDIR '{TempDir}')";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            Assert.Equal(
+                3L,
+                await ReadSingleValueAsync("SELECT COUNT(1) FROM CS_ET_EDGE_DST", cancellationToken));
+            Assert.Equal(
+                0L,
+                await ReadSingleValueAsync(
+                    "SELECT COUNT(1) FROM (SELECT * FROM CS_ET_EDGE_DST MINUS SELECT * FROM CS_ET_EDGE_SRC) X",
+                    cancellationToken));
+
+            _command.CommandText = "SELECT NAME FROM CS_ET_EDGE_SRC WHERE ID = 2";
+            await using var reader = await _command.ExecuteReaderAsync(cancellationToken);
+            Assert.True(await reader.ReadAsync(cancellationToken));
+            Assert.True(reader.IsDBNull(0));
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldSelectRowsDirectlyFromExternalFile()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath("cs_et_direct_select.dat");
+
+        try
+        {
+            File.WriteAllText(testFile, "1|one\n2|two\n");
+
+            _command.CommandText =
+                @$"SELECT * FROM EXTERNAL '{testFile}' (ID INT, VAL VARCHAR(20)) " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}')";
+            var rows = new List<(int Id, string Val)>();
+            await using (var reader = await _command.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await reader.ReadAsync(cancellationToken))
+                    rows.Add((reader.GetInt32(0), reader.GetString(1)));
+            }
+
+            Assert.Equal(2, rows.Count);
+            Assert.Equal((1, "one"), rows[0]);
+            Assert.Equal((2, "two"), rows[1]);
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldImportQuotedDelimiterWithSkipRowsAndNullValue()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath("cs_et_quoted.dat");
+
+        try
+        {
+            File.WriteAllText(
+                testFile,
+                "ID|NAME|NOTE\n" +
+                "1|\"Hello|World\"|NULL\n" +
+                "2|plain|ok\n");
+
+            _command.CommandText = "DROP TABLE CS_ET_QUOTED IF EXISTS";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                "CREATE TEMP TABLE CS_ET_QUOTED (ID INT, NAME VARCHAR(50), NOTE VARCHAR(50))";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                @$"INSERT INTO CS_ET_QUOTED SELECT * FROM EXTERNAL '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' SKIPROWS 1 QUOTEDVALUE 'DOUBLE' NULLVALUE 'NULL' LOGDIR '{TempDir}')";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = "SELECT ID, NAME, NOTE FROM CS_ET_QUOTED ORDER BY ID";
+            await using var reader = await _command.ExecuteReaderAsync(cancellationToken);
+            Assert.True(await reader.ReadAsync(cancellationToken));
+            Assert.Equal(1, reader.GetInt32(0));
+            Assert.Equal("Hello|World", reader.GetString(1));
+            Assert.True(reader.IsDBNull(2));
+            Assert.True(await reader.ReadAsync(cancellationToken));
+            Assert.Equal(2, reader.GetInt32(0));
+            Assert.Equal("plain", reader.GetString(1));
+            Assert.Equal("ok", reader.GetString(2));
+            Assert.False(await reader.ReadAsync(cancellationToken));
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldLoadValidRowsAndWriteBadRowsWithMaxErrors()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath("cs_et_partial_good.dat");
+
+        try
+        {
+            DeleteLogFiles();
+            File.WriteAllText(testFile, "1|Good\n2XBad\n3|AlsoGood\n");
+
+            _command.CommandText = "DROP TABLE CS_ET_PARTIAL IF EXISTS";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText = "CREATE TEMP TABLE CS_ET_PARTIAL (ID INT, VAL VARCHAR(20))";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                @$"INSERT INTO CS_ET_PARTIAL SELECT * FROM EXTERNAL '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}' MAXERRORS 10)";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = "SELECT ID, VAL FROM CS_ET_PARTIAL ORDER BY ID";
+            var rows = new List<(int Id, string Val)>();
+            await using (var reader = await _command.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await reader.ReadAsync(cancellationToken))
+                    rows.Add((reader.GetInt32(0), reader.GetString(1)));
+            }
+
+            Assert.Equal(2, rows.Count);
+            Assert.Equal((1, "Good"), rows[0]);
+            Assert.Equal((3, "AlsoGood"), rows[1]);
+
+            var badFiles = Directory.GetFiles(TempDir, "*.nzbad");
+            var logFiles = Directory.GetFiles(TempDir, "*.nzlog");
+            Assert.Single(badFiles);
+            Assert.Single(logFiles);
+            Assert.Contains("2XBad", File.ReadAllText(badFiles[0]), StringComparison.Ordinal);
+            Assert.NotEmpty(File.ReadAllText(logFiles[0]));
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+            DeleteLogFiles();
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldRoundTripZeroRowTableThroughExternalFile()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath("cs_et_empty.dat");
+
+        try
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+            _command.CommandText = "DROP TABLE CS_ET_EMPTY_DST IF EXISTS";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = "CREATE TEMP TABLE CS_ET_EMPTY_SRC (ID INT, VAL VARCHAR(20))";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                @$"CREATE EXTERNAL TABLE '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}') AS SELECT * FROM CS_ET_EMPTY_SRC";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            Assert.True(File.Exists(testFile));
+
+            _command.CommandText = "CREATE TEMP TABLE CS_ET_EMPTY_DST (ID INT, VAL VARCHAR(20))";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText =
+                @$"INSERT INTO CS_ET_EMPTY_DST SELECT * FROM EXTERNAL '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}')";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            Assert.Equal(
+                0L,
+                await ReadSingleValueAsync("SELECT COUNT(1) FROM CS_ET_EMPTY_DST", cancellationToken));
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldRefuseToOverwriteExistingUnloadTargetByDefault()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath("cs_et_no_overwrite.dat");
+
+        try
+        {
+            File.WriteAllText(testFile, "original");
+
+            _command.CommandText =
+                @$"CREATE EXTERNAL TABLE '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}') " +
+                "AS SELECT 1 AS ID, 'new' AS VAL";
+
+            var error = await Assert.ThrowsAsync<NetezzaException>(
+                () => _command.ExecuteNonQueryAsync(cancellationToken));
+
+            Assert.Contains("already exists", error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("original", File.ReadAllText(testFile));
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldOverwriteExistingUnloadTargetWhenEnabled()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath("cs_et_overwrite.dat");
+
+        try
+        {
+            File.WriteAllText(testFile, "original");
+
+            await using var connection = new NzConnection(CreateConnectionString(builder => builder.UnloadOverwrite = true));
+            connection.Open(ClientTypeId.SqlJdbc);
+            await using var command = connection.CreateCommand(
+                @$"CREATE EXTERNAL TABLE '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}') " +
+                "AS SELECT 101 AS ID, 'overwritten' AS VAL");
+            await command.ExecuteNonQueryAsync(cancellationToken);
+
+            Assert.Contains("101|overwritten", File.ReadAllText(testFile), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldWriteTimestampedUnloadTargetWhenEnabled()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath("cs_et_timestamp.dat");
+        string[] timestamped = [];
+
+        try
+        {
+            DeleteTimestamped(testFile);
+            File.WriteAllText(testFile, "original");
+
+            await using var connection = new NzConnection(CreateConnectionString(builder => builder.UnloadTimestamp = true));
+            connection.Open(ClientTypeId.SqlJdbc);
+            string sql =
+                @$"CREATE EXTERNAL TABLE '{testFile}' " +
+                $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}') " +
+                "AS SELECT 202 AS ID, 'stamped' AS VAL";
+            await using var command = connection.CreateCommand(sql);
+            await command.ExecuteNonQueryAsync(cancellationToken);
+
+            Assert.Equal("original", File.ReadAllText(testFile));
+            timestamped = Directory.GetFiles(TempDir, "cs_et_timestamp.dat.*")
+                .Where(path => !string.Equals(path, testFile, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            Assert.Single(timestamped);
+            Assert.Contains("202|stamped", File.ReadAllText(timestamped[0]), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+            DeleteTimestamped(testFile);
+        }
+    }
+
+    private static void DeleteTimestamped(string basePath)
+    {
+        foreach (var path in Directory.GetFiles(Path.GetDirectoryName(basePath)!, Path.GetFileName(basePath) + ".*"))
+        {
+            if (string.Equals(path, basePath, StringComparison.OrdinalIgnoreCase))
+                continue;
+            try { File.Delete(path); } catch { }
+        }
+    }
+
+    [Fact(Timeout = 30000)]
     public async Task ShouldCreateLogFilesDuringExternalTableOperations()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -312,6 +639,75 @@ public class ExternalTableTests : IDisposable
             foreach (var f in Directory.GetFiles(TempDir, "*.nzlog")) try { File.Delete(f); } catch { }
             foreach (var f in Directory.GetFiles(TempDir, "*.nzbad")) try { File.Delete(f); } catch { }
             foreach (var f in Directory.GetFiles(TempDir, "*.nzstats")) try { File.Delete(f); } catch { }
+        }
+    }
+
+    [Theory(Timeout = 30000)]
+    [InlineData("insert")]
+    [InlineData("ctas")]
+    public async Task ShouldCreateNzbadAndNzlogFilesForImportWithBadRows(string mode)
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string testFile = TestFilePath($"cs_et_bad_log_{mode}.dat");
+        string tableName = $"CS_ET_BAD_LOG_{mode.ToUpperInvariant()}";
+
+        try
+        {
+            DeleteLogFiles();
+            if (File.Exists(testFile)) File.Delete(testFile);
+
+            _command.CommandText = $"DROP TABLE {tableName} IF EXISTS";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            if (mode == "insert")
+            {
+                _command.CommandText = $"CREATE TEMP TABLE {tableName} (ID INT, VAL VARCHAR(20))";
+                await _command.ExecuteNonQueryAsync(cancellationToken);
+                File.WriteAllText(testFile, "1XTest\n2XBadData\n");
+                _command.CommandText =
+                    @$"INSERT INTO {tableName} SELECT * FROM EXTERNAL '{testFile}' " +
+                    $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}' MAXERRORS 10)";
+            }
+            else
+            {
+                File.WriteAllText(testFile, "1XTest\n2XBadData\n");
+                _command.CommandText =
+                    @$"CREATE TABLE {tableName} AS SELECT * FROM EXTERNAL '{testFile}' (ID INT, VAL VARCHAR(20)) " +
+                    $"USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}' MAXERRORS 10)";
+            }
+
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            var badFiles = Directory.GetFiles(TempDir, "*.nzbad");
+            var logFiles = Directory.GetFiles(TempDir, "*.nzlog");
+            Assert.Single(badFiles);
+            Assert.Single(logFiles);
+            Assert.NotEmpty(File.ReadAllText(badFiles[0]));
+            Assert.NotEmpty(File.ReadAllText(logFiles[0]));
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+            DeleteLogFiles();
+            try
+            {
+                _command.CommandText = $"DROP TABLE {tableName} IF EXISTS";
+                await _command.ExecuteNonQueryAsync(cancellationToken);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static void DeleteLogFiles()
+    {
+        foreach (var pattern in new[] { "*.nzlog", "*.nzbad", "*.nzstats" })
+        {
+            foreach (var f in Directory.GetFiles(TempDir, pattern))
+            {
+                try { File.Delete(f); } catch { }
+            }
         }
     }
 

@@ -109,7 +109,6 @@ while (await reader.ReadAsync())
 | Command timeout | ✅ | Per connection and per command, covering the reader lifetime |
 | Query cancellation | ✅ | `CancelQuery`, `CancelQueryAsync` and `CancellationToken` |
 | TLS / certificate validation | ✅ | `sslmode=disable/prefer/require/verify-ca/verify-full` |
-| Kerberos authentication | ✅ | KRB5 sendauth (code 2) and GSS (code 7) via BCL `NegotiateAuthentication`; ambient ticket cache/SSPI or explicit principal; mutual authentication verified when `Kerberos=true` |
 | Binary text encoding | ✅ | `CharVarcharEncoding=latin1/latin9/utf8` for DBOS `CHAR`/`VARCHAR` |
 | Streaming rows | ✅ | Reader and mapped async enumeration |
 | Bulk copy | ✅ | `NzBulkCopy` uses the external-table protocol with row-by-row fallback |
@@ -176,9 +175,6 @@ The driver deliberately focuses on the ADO.NET core. It does **not** include:
 - `DbDataSource` — `NzConnection` pools transparently with `Pooling=true`
   and explicitly via `NzConnectionPool`, but there is no `DbDataSource`
   object;
-- Kerberos with an **IP-literal host**: the SPN `netezza/<host>` cannot
-  exist in a KDC for an IP address, so Kerberos connections must use the
-  appliance FQDN as `Host` (the failure message says so explicitly);
 - server-side prepared statements or a binary Bind protocol — parameters are
   rendered as escaped SQL literals before execution (`Prepare()` validates
   and caches the client-side template only);
@@ -467,8 +463,7 @@ Use it when the connection dials a different address than the certificate
 names — for example a loopback SSH tunnel to a server whose certificate
 names its real host (`Host=127.0.0.1;SslMode=verify-full;SslTargetHost=nz.prod.example`
 verifies the certificate against `nz.prod.example` while TCP still connects
-through the tunnel). Without it, the default is `Host`; TCP dialing and the
-Kerberos service principal always use `Host`.
+through the tunnel). Without it, the default is `Host`.
 
 ## ADO.NET coverage
 

@@ -27,6 +27,62 @@ public sealed partial class NzConnection
     // refused instead of touching the local file system.
     private ExternalTableSql.Analysis _currentExternalSql = ExternalTableSql.Analysis.None;
 
+    private const int MaxServerFileNameBytes = 32 * 1024;
+    private const int MaxLogTransfersPerStatement = 3;
+
+    private readonly HashSet<int> _usedLoadPathIndexes = [];
+    private readonly HashSet<int> _usedUnloadPathIndexes = [];
+    private readonly HashSet<string> _usedLogTransfers = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private int _logTransferCount;
+
+    // Starts a new statement's transfer authorization window. Any unload
+    // stream left over from the previous statement is closed and the file it
+    // created (when it was never filled) is removed before permissions reset.
+    internal void BeginExternalTransferStatement(string? query)
+    {
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
+        ResetExternalTransferState();
+        _currentExternalSql = ExternalTableSql.Analyze(query);
+    }
+
+    // Called when the answer reaches ReadyForQuery: a pending unload stream
+    // that was opened but never received data is closed and its empty file is
+    // deleted, and transfer permissions are cleared.
+    internal void EndExternalTransferStatement()
+    {
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
+        ResetExternalTransferState();
+        _currentExternalSql = ExternalTableSql.Analysis.None;
+    }
+
+    internal void ResetExternalTransferStateForSession()
+    {
+        ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
+        ResetExternalTransferState();
+    }
+
+    private void ResetExternalTransferState()
+    {
+        _usedLoadPathIndexes.Clear();
+        _usedUnloadPathIndexes.Clear();
+        _usedLogTransfers.Clear();
+        _logTransferCount = 0;
+    }
+
+    private void ReleasePendingUnloadTransfer(bool cleanupCreatedFile)
+    {
+        FileStream? stream = _nextRelatedFileStream;
+        _nextRelatedFileStream = null!;
+        if (stream is not null)
+        {
+            try { stream.Dispose(); } catch { /* best effort on a dying/aborted stream */ }
+        }
+
+        if (cleanupCreatedFile)
+            CleanupCreatedUnloadFile();
+    }
+
     // Windows device paths (\\.\...) are not file-system entries. The only
     // device path the driver accepts is a real named pipe (\\.\pipe\NAME) for
     // a transfer on Windows. Everything else under \\.\, \\?\, //./ or //?/
@@ -181,21 +237,50 @@ public sealed partial class NzConnection
             $"Refusing a server-requested external-table file transfer: {detail}. " +
             "The connection is no longer safe to reuse; reconnect is required. " +
             "External-table files require LocalDataDir, and transfers are only accepted for statements " +
-            "that name an EXTERNAL table with REMOTESOURCE. Set ExternalTableTransfers=false if the " +
-            "application does not use external tables.");
+            "that name an EXTERNAL table with REMOTESOURCE in the matching direction. Set " +
+            "ExternalTableTransfers=false if the application does not use external tables.");
     }
 
-    private void EnsureServerNamedPath(string serverPath)
+    private void EnsureLoadPathAllowed(string serverPath)
+    {
+        int declared = _currentExternalSql.MatchLoadPathIndex(serverPath);
+        if (declared < 0)
+        {
+            throw RefuseExternalTransfer(
+                $"the server named '{serverPath}', which the current statement did not name as a load source");
+        }
+
+        if (!_usedLoadPathIndexes.Add(declared))
+        {
+            throw RefuseExternalTransfer(
+                $"the current statement already transferred the load source '{serverPath}'");
+        }
+    }
+
+    private void EnsureUnloadPathAllowed(string serverPath)
     {
         if (_pendingBulkData is not null)
         {
             throw RefuseExternalTransfer("a bulk copy does not unload to a local file");
         }
 
-        if (!_currentExternalSql.MatchesPath(serverPath))
+        int declared = _currentExternalSql.MatchUnloadPathIndex(serverPath);
+        if (declared < 0)
         {
             throw RefuseExternalTransfer(
-                $"the server named '{serverPath}', which the current statement did not name");
+                $"the server named '{serverPath}', which the current statement did not name as an unload target");
+        }
+
+        if (_nextRelatedFileStream is not null)
+        {
+            throw RefuseExternalTransfer(
+                "an unload target is already open for this statement");
+        }
+
+        if (!_usedUnloadPathIndexes.Add(declared))
+        {
+            throw RefuseExternalTransfer(
+                $"the current statement already unloaded to '{serverPath}'");
         }
     }
 
@@ -319,23 +404,32 @@ public sealed partial class NzConnection
         }
         catch (IOException ex)
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _logger?.LogWarning(ex, "Error while opening file");
             throw new NetezzaException("Error while opening unload file", ex);
         }
         catch (UnauthorizedAccessException ex)
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _logger?.LogWarning(ex, "Error while opening file");
             throw new NetezzaException("Error while opening unload file", ex);
         }
         catch (ArgumentException ex)
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _logger?.LogWarning(ex, "Error while opening file");
             throw new NetezzaException("Error while opening unload file", ex);
         }
         catch (NotSupportedException ex)
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _logger?.LogWarning(ex, "Error while opening file");
             throw new NetezzaException("Error while opening unload file", ex);
+        }
+        catch
+        {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
+            throw;
         }
     }
 
@@ -351,23 +445,32 @@ public sealed partial class NzConnection
         }
         catch (IOException ex)
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _logger?.LogWarning(ex, "Error while opening file");
             throw new NetezzaException("Error while opening unload file", ex);
         }
         catch (UnauthorizedAccessException ex)
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _logger?.LogWarning(ex, "Error while opening file");
             throw new NetezzaException("Error while opening unload file", ex);
         }
         catch (ArgumentException ex)
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _logger?.LogWarning(ex, "Error while opening file");
             throw new NetezzaException("Error while opening unload file", ex);
         }
         catch (NotSupportedException ex)
         {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
             _logger?.LogWarning(ex, "Error while opening file");
             throw new NetezzaException("Error while opening unload file", ex);
+        }
+        catch
+        {
+            ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
+            throw;
         }
     }
 
@@ -379,9 +482,14 @@ public sealed partial class NzConnection
                 _readBuffer!.Skip(10);
                 _readBuffer.Skip(16);
                 int length = ReadProtocolLength("externalTable.fileNameLength");
+                if (length > MaxServerFileNameBytes)
+                {
+                    throw RefuseExternalTransfer(
+                        $"the server named an overlong unload target ({length} bytes)");
+                }
                 var fileNameBytes = Read(length);
                 string fileName = Encoding.UTF8.GetString(fileNameBytes, 0, length);
-                EnsureServerNamedPath(fileName);
+                EnsureUnloadPathAllowed(fileName);
                 InitializeUnloadFileStream(fileName);
                 return;
 
@@ -400,6 +508,7 @@ public sealed partial class NzConnection
 
             case (byte)'x':
                 _readBuffer!.Skip(4);
+                ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
                 _logger?.LogWarning("Error operation cancel");
                 return;
         }
@@ -415,9 +524,14 @@ public sealed partial class NzConnection
                 int length = await ReadProtocolLengthAsync(
                     "externalTable.fileNameLength",
                     cancellationToken: cancellationToken).ConfigureAwait(false);
+                if (length > MaxServerFileNameBytes)
+                {
+                    throw RefuseExternalTransfer(
+                        $"the server named an overlong unload target ({length} bytes)");
+                }
                 var fileNameBytes = await ReadAsync(length, cancellationToken: cancellationToken).ConfigureAwait(false);
                 string fileName = Encoding.UTF8.GetString(fileNameBytes, 0, length);
-                EnsureServerNamedPath(fileName);
+                EnsureUnloadPathAllowed(fileName);
                 await InitializeUnloadFileStreamAsync(fileName, cancellationToken).ConfigureAwait(false);
                 return;
 
@@ -436,6 +550,7 @@ public sealed partial class NzConnection
 
             case (byte)'x':
                 await SkipBytesAsync(4, cancellationToken).ConfigureAwait(false);
+                ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
                 _logger?.LogWarning("Error operation cancel");
                 return;
         }
@@ -467,7 +582,7 @@ public sealed partial class NzConnection
             _commandInFlight = false;
             _answerComplete = true;
             _messageInProgress = false;
-            _currentExternalSql = ExternalTableSql.Analysis.None;
+            EndExternalTransferStatement();
             return false;
         }
         else if (_lastResponse == (byte)'L')
@@ -574,31 +689,30 @@ public sealed partial class NzConnection
 
                 _readBuffer!.ReadByte();
                 // ignore one byte as it is null character at the end of the string
-                var filenameBuf = new List<byte> { _readBuffer.ReadByte() };
-                while (true)
-                {
-                    var charByte = _readBuffer.ReadByte();
-                    if (charByte == 0x00)
-                    {
-                        break;
-                    }
-                    filenameBuf.Add(charByte);
-                }
-
-                string filename = Encoding.UTF8.GetString(filenameBuf.ToArray());
+                string filename = Encoding.UTF8.GetString(ReadNullTerminatedFileName());
                 int logType = _readBuffer.ReadInt32BigEndian();
-                if (!_currentExternalSql.MatchesLogDirectory(logDir))
-                {
-                    throw RefuseExternalTransfer(
-                        $"the server named log directory '{logDir}', which the current statement did not declare in LOGDIR");
-                }
                 if (_pendingBulkData is not null)
                 {
+                    // Bulk copy logs are drained without writing a file.
                     DrainFileTransferPayload();
                 }
-                else if (!GetFileFromBE(filename, logType))
+                else if (!_currentExternalSql.HasDeclaredLogDirectory)
                 {
-                    _logger?.LogDebug("Error in writing file received from BE");
+                    // No LOGDIR was declared by the user: drain and ignore the
+                    // server's log file without writing anything locally and
+                    // without faulting the connection.
+                    _logger?.LogWarning(
+                        "Ignoring server log file transfer for '{LogDir}': the statement did not declare LOGDIR",
+                        logDir);
+                    DrainFileTransferPayload();
+                }
+                else
+                {
+                    AuthorizeLogTransfer(logDir, filename, logType);
+                    if (!GetFileFromBE(filename, logType))
+                    {
+                        _logger?.LogDebug("Error in writing file received from BE");
+                    }
                 }
             }
             catch
@@ -659,7 +773,7 @@ public sealed partial class NzConnection
             _commandInFlight = false;
             _answerComplete = true;
             _messageInProgress = false;
-            _currentExternalSql = ExternalTableSql.Analysis.None;
+            EndExternalTransferStatement();
             return false;
         }
         else if (_lastResponse == (byte)'L')
@@ -770,31 +884,31 @@ public sealed partial class NzConnection
                 string logDir = Encoding.UTF8.GetString(logDirBytes);
 
                 _ = await ReadByteAsync(cancellationToken).ConfigureAwait(false);
-                var filenameBuf = new List<byte> { (byte)await ReadByteAsync(cancellationToken).ConfigureAwait(false) };
-                while (true)
-                {
-                    var charByte = (byte)await ReadByteAsync(cancellationToken).ConfigureAwait(false);
-                    if (charByte == 0x00)
-                    {
-                        break;
-                    }
-                    filenameBuf.Add(charByte);
-                }
-
-                string filename = Encoding.UTF8.GetString(filenameBuf.ToArray());
+                string filename = Encoding.UTF8.GetString(
+                    await ReadNullTerminatedFileNameAsync(cancellationToken).ConfigureAwait(false));
                 int logType = await ReadInt32Async(cancellationToken).ConfigureAwait(false);
-                if (!_currentExternalSql.MatchesLogDirectory(logDir))
-                {
-                    throw RefuseExternalTransfer(
-                        $"the server named log directory '{logDir}', which the current statement did not declare in LOGDIR");
-                }
                 if (_pendingBulkData is not null)
                 {
+                    // Bulk copy logs are drained without writing a file.
                     await DrainFileTransferPayloadAsync(cancellationToken).ConfigureAwait(false);
                 }
-                else if (!await GetFileFromBEAsync(filename, logType, cancellationToken).ConfigureAwait(false))
+                else if (!_currentExternalSql.HasDeclaredLogDirectory)
                 {
-                    _logger?.LogDebug("Error in writing file received from BE");
+                    // No LOGDIR was declared by the user: drain and ignore the
+                    // server's log file without writing anything locally and
+                    // without faulting the connection.
+                    _logger?.LogWarning(
+                        "Ignoring server log file transfer for '{LogDir}': the statement did not declare LOGDIR",
+                        logDir);
+                    await DrainFileTransferPayloadAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    AuthorizeLogTransfer(logDir, filename, logType);
+                    if (!await GetFileFromBEAsync(filename, logType, cancellationToken).ConfigureAwait(false))
+                    {
+                        _logger?.LogDebug("Error in writing file received from BE");
+                    }
                 }
             }
             catch
@@ -837,27 +951,10 @@ public sealed partial class NzConnection
         ReadProtocolInt32("externalTable.frameHeaderValue");
         int clientVersion = 1;
 
-        byte charByte = _readBuffer!.ReadByte();
+        string filename = NzConnectionHelpers.ClientEncoding.GetString(ReadNullTerminatedFileName());
+        EnsureLoadPathAllowed(filename);
 
-        var filenameBuf = new List<byte> { charByte };
-        while (true)
-        {
-            charByte = _readBuffer.ReadByte();
-            if (charByte == 0x00)
-            {
-                break;
-            }
-            filenameBuf.Add(charByte);
-        }
-
-        string filename = NzConnectionHelpers.ClientEncoding.GetString(filenameBuf.ToArray());
-        if (!_currentExternalSql.MatchesPath(filename))
-        {
-            throw RefuseExternalTransfer(
-                $"the server named '{filename}', which the current statement did not name");
-        }
-
-        int hostVersion = _readBuffer.ReadInt32BigEndian();
+        int hostVersion = _readBuffer!.ReadInt32BigEndian();
         PGUtil.WriteInt32(_stream, clientVersion);
 
         Flush();
@@ -962,24 +1059,9 @@ public sealed partial class NzConnection
             cancellationToken).ConfigureAwait(false);
         int clientVersion = 1;
 
-        byte charByte = (byte)await ReadByteAsync(cancellationToken).ConfigureAwait(false);
-        var filenameBuf = new List<byte> { charByte };
-        while (true)
-        {
-            charByte = (byte)await ReadByteAsync(cancellationToken).ConfigureAwait(false);
-            if (charByte == 0x00)
-            {
-                break;
-            }
-            filenameBuf.Add(charByte);
-        }
-
-        string filename = NzConnectionHelpers.ClientEncoding.GetString(filenameBuf.ToArray());
-        if (!_currentExternalSql.MatchesPath(filename))
-        {
-            throw RefuseExternalTransfer(
-                $"the server named '{filename}', which the current statement did not name");
-        }
+        string filename = NzConnectionHelpers.ClientEncoding.GetString(
+            await ReadNullTerminatedFileNameAsync(cancellationToken).ConfigureAwait(false));
+        EnsureLoadPathAllowed(filename);
 
         int hostVersion = await ReadInt32Async(cancellationToken).ConfigureAwait(false);
         await PGUtil.WriteInt32Async(_stream, clientVersion, cancellationToken).ConfigureAwait(false);
@@ -1136,6 +1218,71 @@ public sealed partial class NzConnection
         return useAsync
             ? new FileStream(fullpath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true)
             : new FileStream(fullpath, FileMode.CreateNew, FileAccess.Write);
+    }
+
+    private byte[] ReadNullTerminatedFileName()
+    {
+        var bytes = new List<byte>(64);
+        while (true)
+        {
+            int value = _readBuffer!.ReadByte();
+            if (value == 0)
+                return bytes.ToArray();
+            if (bytes.Count >= MaxServerFileNameBytes)
+            {
+                throw RefuseExternalTransfer(
+                    $"the server supplied a file name longer than {MaxServerFileNameBytes} bytes");
+            }
+            bytes.Add((byte)value);
+        }
+    }
+
+    private async Task<byte[]> ReadNullTerminatedFileNameAsync(CancellationToken cancellationToken)
+    {
+        var bytes = new List<byte>(64);
+        while (true)
+        {
+            int value = await ReadByteAsync(cancellationToken).ConfigureAwait(false);
+            if (value == 0)
+                return bytes.ToArray();
+            if (bytes.Count >= MaxServerFileNameBytes)
+            {
+                throw RefuseExternalTransfer(
+                    $"the server supplied a file name longer than {MaxServerFileNameBytes} bytes");
+            }
+            bytes.Add((byte)value);
+        }
+    }
+
+    private void AuthorizeLogTransfer(string logDir, string filename, int logType)
+    {
+        if (!_currentExternalSql.MatchesLogDirectory(logDir))
+        {
+            throw RefuseExternalTransfer(
+                $"the server named log directory '{logDir}', which the current statement did not declare in LOGDIR");
+        }
+
+        ValidateLogFileName(filename);
+        if (logType is not (1 or 2 or 3))
+        {
+            throw RefuseExternalTransfer(
+                $"unknown external-table log type {logType}");
+        }
+
+        if (_logTransferCount >= MaxLogTransfersPerStatement)
+        {
+            throw RefuseExternalTransfer(
+                $"the current statement already received the maximum of {MaxLogTransfersPerStatement} log file transfers");
+        }
+
+        string key = logType.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + filename;
+        if (!_usedLogTransfers.Add(key))
+        {
+            throw RefuseExternalTransfer(
+                $"the server repeated the log file transfer '{filename}' (type {logType})");
+        }
+
+        _logTransferCount++;
     }
 
     // A log name comes from the server: it must be one plain file name, with
