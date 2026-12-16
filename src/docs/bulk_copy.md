@@ -80,6 +80,18 @@ that; total rendered row width is limited to 64,000 bytes.
   the connection string) forces the row-by-row path for all `WriteToServer`
   calls on that connection. The option defaults to `true` and is included in
   `ConnectionString` / `SafeConnectionString`.
+- `ExternalTableTransfers = false` is the security kill switch for all
+  server-requested external-table transfers. It also makes `BulkInsertEnabled`
+  false, so `NzBulkCopy` uses the same row-by-row fallback. See
+  `LocalDataDir` and `ExternalTableTransfers` in
+  [connection_options.md](connection_options.md#external-table-local-files).
+
+The generated statement names a one-off marker such as `NZ_BULK_<guid>` in
+`FROM EXTERNAL '<marker>'`. A load transfer is accepted only when the server
+echoes that marker; the rows then stream from memory, so bulk copy needs no
+`LocalDataDir` and opens no local file. A server unload request during a bulk
+copy is refused and faults the connection, and server log payloads are drained
+without creating files.
 
 The external-table transfer is a single server statement, so a load failure is
 atomic at the statement level. Row-by-row fallback follows the connection's

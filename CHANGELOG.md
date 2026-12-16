@@ -2,6 +2,51 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 1.15.0
+
+### Fixed
+
+- **Security:** external-table file transfers are now gated on the statement
+  the client actually sent. A server-requested load, unload or log transfer
+  is accepted only when that statement names an `EXTERNAL` table with
+  `REMOTESOURCE` and the server-named path equals a literal path from the
+  statement (or the generated `NZ_BULK_<guid>` marker for `NzBulkCopy`).
+  Transfers arriving in the answer to any other statement — including the
+  driver's own statements during `Open` — are refused before the named file
+  is touched, raise `NetezzaException`, and fault the connection so it is not
+  returned to a pool and must be reconnected.
+- Ordinary local files now always require `LocalDataDir` and must stay inside
+  it, including loads and log files. Windows device paths are refused —
+  including `\\.\C:\...`, `\\?\...`, `//./...` and `//?/...` forms that
+  previously escaped confinement — except a simple Windows named pipe
+  (`\\.\pipe\NAME`). Link/reparse checks cover the target and directories
+  below the `LocalDataDir` root.
+- Server log transfers are confined to `LocalDataDir`: the server's log
+  directory is never used as a destination, must match a declared `LOGDIR`
+  when one is present, and the supplied name must be a simple file name with
+  log type 1 (`.nzlog`), 2 (`.nzbad`) or 3 (`.nzstats`).
+
+### Added
+
+- `ExternalTableTransfers` connection option (default `true`; on
+  `NzConnectionStringBuilder`, in `ConnectionString`/`SafeConnectionString`
+  and in the transparent-pool key). Setting it to `false` refuses every
+  server-requested transfer and makes `BulkInsertEnabled` false, so
+  `NzBulkCopy` falls back to row-by-row inserts. There is no legacy bypass.
+
+### Changed
+
+- **Consumer-visible (breaking):** applications that use ordinary
+  external-table files must set `LocalDataDir` and name the file as a literal
+  path in the `EXTERNAL` statement (or `DATAOBJECT('...')`). A bare external
+  source name authorizes no server-named path and fails closed. `NzBulkCopy`
+  in-memory transfers are unchanged except under the new kill switch.
+- Regression coverage: statement classification, path/pipe confinement and
+  replay-server protocol tests refused/accepted `l`/`u`/`U`/`e` transfers,
+  including transfers injected into the answer to the driver's `Open`
+  queries, pool non-return after refusal, and matching positive
+  load/unload/log and bulk-copy flows.
+
 ## 1.14.2
 
 ### Changed

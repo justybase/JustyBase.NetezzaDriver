@@ -294,6 +294,12 @@ external-column widths and determine whether fallback is required before
 starting the statement. External-table bulk copy is enabled by default. To
 force row-by-row inserts, set `BulkInsert = false` in
 `NzConnectionStringBuilder` (or `BulkInsert=False` in the connection string).
+Setting `ExternalTableTransfers=false` refuses every server-requested
+external-table transfer and likewise forces the row-by-row fallback.
+Ordinary external-table SQL (not `NzBulkCopy`) additionally requires
+`LocalDataDir` and a literal path in the statement; see `LocalDataDir` and
+`ExternalTableTransfers` in
+[`src/docs/connection_options.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/connection_options.md#external-table-local-files).
 The bulk statement is atomic at the statement level; fallback inserts follow
 the connection's normal transaction/autocommit behavior.
 

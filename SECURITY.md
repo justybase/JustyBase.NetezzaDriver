@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 1.12.x | Yes |
-| < 1.12 | No |
+| 1.15.x | Yes |
+| < 1.15 | No |
 
 ## Reporting a vulnerability
 
@@ -77,6 +77,30 @@ regions, but it is not a substitute for validating dynamic SQL:
 - Treat `CommandText` and server error text as sensitive.
 
 ### Bulk copy and external tables
+
+External-table transfers are server-driven protocol messages: the server can
+ask the client to read a local file into a load, write unload data to a local
+file, and send related log/bad/stats files. The driver therefore treats a
+transfer as authorized only when the statement it just sent names an
+`EXTERNAL` table with `REMOTESOURCE`, and the server-named path equals a
+literal path from that statement (or, for `NzBulkCopy`, its generated
+in-memory marker). Transfers in the answer to any other statement — including
+the driver's own statements issued while opening a connection — are refused.
+
+Ordinary local files additionally require `LocalDataDir` and must stay inside
+it; the target and intermediate directories below that root must not be links
+or reparse points. Windows device paths are refused except a simple named
+pipe (`\\.\pipe\NAME`, Windows only). Server log files are always written
+inside `LocalDataDir` under a validated simple name, never at the server's
+directory, and never overwrite an existing log. `ExternalTableTransfers=false`
+disables every transfer and forces `NzBulkCopy` to row-by-row inserts. A
+refused transfer faults the session: close the connection and reconnect rather
+than reusing it through a pool.
+
+Residual risks remain by design: the check is path-based rather than
+handle-based, so a local attacker who can swap entries inside a writable
+`LocalDataDir` between validation and open (symlink TOCTOU) is outside this
+model. Keep `LocalDataDir` private to the application account.
 
 `NzBulkCopy` uses the external-table protocol with `REMOTESOURCE 'jdbc'` and a
 UTF-8 text format. Values containing unsupported control characters fall back

@@ -20,7 +20,8 @@ other driver for its complete vocabulary; for example, Java also accepts
 | `Database` | none | Initial database. It may also be supplied to the constructor overload; most servers require one for normal use. |
 | `Port` | `5480` | SQL port. |
 | `Timeout` | `15` s | **Connect** timeout. `0` keeps the 15-second default; a negative or non-numeric value is rejected. This is not the command timeout. |
-| `BulkInsert` | `true` | Enables the external-table path used by `NzBulkCopy`. `false` forces row-by-row inserts. |
+| `BulkInsert` | `true` | Enables the external-table path used by `NzBulkCopy`. `false` forces row-by-row inserts. The external path is used only when `ExternalTableTransfers` is also `true`. |
+| `ExternalTableTransfers` | `true` | Kill switch for server-requested external-table file transfers (loads, unloads and log files). `false` refuses every transfer message and forces `NzBulkCopy` to row-by-row inserts. See [External-table local files](#external-table-local-files). |
 | `SslMode` | `prefer` | TLS policy: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`. |
 | `SslCertFilePath` | none | PEM bundle of trusted CA certificates. This is **not** a client certificate. Aliases: `SslCerFilePath`, `Ssl_Cert`, `SslCert`. |
 | `SslTargetHost` | none (the dialed `Host`) | Host name used for TLS server-name indication and matched against the server certificate when the host name is verified, instead of the dialed `Host`. For connections that dial a different address than the certificate names — an SSH tunnel on loopback, a proxy, a port forward. It changes nothing else: TCP dialing and the Kerberos service principal still use `Host`. Aliases: `Ssl_Target_Host`, `TlsTargetHost`, `Tls_Target_Host`. |
@@ -156,9 +157,49 @@ connection string.
 
 | Canonical key | Default | Description |
 |---|---:|---|
-| `LocalDataDir` | none | Confines unload targets, load sources and load log files to this directory tree; paths escaping it are refused before opening. With it set, server load logs (`.nzlog`/`.nzbad`) are written inside it instead of the server's log directory. |
+| `ExternalTableTransfers` | `true` | Kill switch for server-requested external-table transfers. When `false`, every load (`l`), unload (`u`/`U`) and log (`e`) transfer message is refused, and `NzBulkCopy` uses row-by-row inserts (`BulkInsertEnabled` becomes `false`). There is no legacy/bypass mode. |
+| `LocalDataDir` | none | Directory that ordinary external-table load sources, unload targets and log files must be under. Required for those transfers (exceptions: in-memory `NzBulkCopy` rows and a validated Windows named pipe). Paths escaping it are refused before opening. With it set, server load logs (`.nzlog`/`.nzbad`) are written inside it instead of the server's log directory. |
 | `UnloadOverwrite` | `false` | Allow an unload to replace an existing local target file. Default: the statement fails naming the file and the file is untouched. |
 | `UnloadTimestamp` | `false` | On a taken unload name, write `NAME.YYYYMMDD-HHMMSS` (then `.2`/`.3`) with a warning instead of failing. `UnloadOverwrite` wins when both are set. |
+
+A server-requested transfer is accepted only for the statement the driver has
+just sent, and only when all of the following hold:
+
+- the statement, parsed as SQL (string literals, quoted identifiers,
+  dollar-quoted strings and comments are ignored for keyword purposes),
+  names an `EXTERNAL` table together with `REMOTESOURCE`;
+- the server-named path equals a literal path in that statement:
+  `CREATE EXTERNAL TABLE '...'`, `FROM EXTERNAL '...'` or
+  `DATAOBJECT('...')` (`NzBulkCopy` instead names its generated
+  `NZ_BULK_<guid>` marker). The comparison is raw or after full-path
+  normalisation — case-insensitive on Windows, ordinal elsewhere. A statement
+  that references an external source only by a bare name authorizes no path
+  and fails closed;
+- for ordinary files, `LocalDataDir` is configured and the target is inside
+  it. The target file and directories between it and the `LocalDataDir` root
+  must not be symbolic links or reparse points (the configured root itself is
+  the operator's responsibility);
+- the path is not a device path. The sole exception is a Windows named pipe
+  of the exact form `\\.\pipe\NAME` with a single simple name (no separators,
+  drive/stream colon or `..`), which needs no `LocalDataDir`. Other prefixes
+  such as `\\.\C:\...`, `\\?\...`, `//./...` and `//?/...` are refused.
+
+Log files follow the same statement gate. The file is always written inside
+`LocalDataDir`, never at the server's directory. If the statement declares
+`LOGDIR`, the server-named log directory must match it; if it declares none,
+any server directory is accepted but still only used for that check. The
+server-supplied log name must be one simple file name (no path separators,
+drive/stream colon, `..` or NUL), and the log type must be `1` (`.nzlog`),
+`2` (`.nzbad`) or `3` (`.nzstats`).
+
+`NzBulkCopy` is the in-memory exception: its rows stream from memory under the
+generated marker and need no `LocalDataDir`; a server unload request during a
+bulk copy is refused, and server log payloads are drained without creating
+files.
+
+A refused server-requested transfer raises `NetezzaException` and faults the
+session (`reconnect is required`): the connection is not returned to a pool.
+Close it and reconnect instead of retrying on the same connection.
 
 Symbolic links and reparse points are refused for unload targets, load
 sources and log files in all modes. Load `.nzlog`/`.nzbad`/`.nzstats` files
