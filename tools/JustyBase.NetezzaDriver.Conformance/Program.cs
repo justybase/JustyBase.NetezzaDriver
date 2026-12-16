@@ -478,6 +478,12 @@ internal static class Program
         var sqlDirectory = directory.Replace('\\', '/');
         var externalFile = sqlDirectory + "/export.txt";
 
+        // External-table files are confined to LocalDataDir, and the runner's
+        // long-lived connection has no such root. Reopen this case on a
+        // dedicated connection rooted at the case directory.
+        await using var caseConnection = OpenExternalCaseConnection(settings, directory);
+        await caseConnection.OpenAsync();
+
         try
         {
             var statements = new[]
@@ -493,11 +499,11 @@ internal static class Program
             };
             foreach (var statement in statements)
             {
-                await ExecuteNonQueryAsync(connection, statement, settings.CommandTimeout);
+                await ExecuteNonQueryAsync(caseConnection, statement, settings.CommandTimeout);
             }
 
             var set = await ExecuteQueryAsync(
-                connection,
+                caseConnection,
                 $"SELECT COUNT(*)::INTEGER AS row_count, COALESCE(SUM(ID), 0)::INTEGER AS checksum FROM {destination}",
                 null,
                 settings.CommandTimeout);
@@ -512,11 +518,25 @@ internal static class Program
         {
             foreach (var statement in new[] { $"DROP TABLE {source} IF EXISTS", $"DROP TABLE {destination} IF EXISTS" })
             {
-                try { await ExecuteNonQueryAsync(connection, statement, settings.CommandTimeout); }
+                try { await ExecuteNonQueryAsync(caseConnection, statement, settings.CommandTimeout); }
                 catch { /* best effort */ }
             }
             try { Directory.Delete(directory, recursive: true); } catch { /* best effort */ }
         }
+    }
+
+    private static NzConnection OpenExternalCaseConnection(Settings settings, string localDataDir)
+    {
+        string connectionString = new NzConnectionStringBuilder
+        {
+            Host = settings.Host,
+            Port = settings.Port,
+            Database = settings.Database,
+            UserName = settings.User,
+            Password = settings.Password,
+            LocalDataDir = localDataDir,
+        }.ConnectionString;
+        return new NzConnection(connectionString);
     }
 
     private static async Task<(List<ColumnResult> Columns, List<List<object?>> Rows)> ApiTlsFailClosedAsync(Settings settings)

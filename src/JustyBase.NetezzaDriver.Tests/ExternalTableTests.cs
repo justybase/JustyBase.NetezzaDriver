@@ -15,7 +15,16 @@ public class ExternalTableTests : IDisposable
     public ExternalTableTests()
     {
         Directory.CreateDirectory(TempDir);
-        _connection = new NzConnection(Config.UserName, Config.Password, Config.Host, Config.DbName);
+        string connectionString = new NzConnectionStringBuilder
+        {
+            UserName = Config.UserName,
+            Password = Config.Password,
+            Host = Config.Host,
+            Port = Config.Port,
+            Database = Config.DbName,
+            LocalDataDir = TempDir,
+        }.ConnectionString;
+        _connection = new NzConnection(connectionString);
         _connection.Open(ClientTypeId.SqlJdbc);
         _command = (NzCommand)_connection.CreateCommand();
     }
@@ -92,6 +101,98 @@ public class ExternalTableTests : IDisposable
         finally
         {
             if (File.Exists(testFile)) File.Delete(testFile);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldRoundTripExternalTableViaNestedNativePathUnderLocalDataDir()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string nestedDir = Path.Combine(TempDir, "nested live path", "deeper");
+        string testFile = Path.Combine(nestedDir, "cs_et_nested.dat");
+
+        try
+        {
+            if (Directory.Exists(nestedDir))
+                Directory.Delete(nestedDir, recursive: true);
+            Directory.CreateDirectory(nestedDir);
+
+            _command.CommandText = "CREATE TEMP TABLE CS_ET_NESTED_SRC AS SELECT 7 AS ID, 'Nested' AS VAL";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = @$"CREATE EXTERNAL TABLE '{testFile}' USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}') AS SELECT * FROM CS_ET_NESTED_SRC";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            Assert.True(File.Exists(testFile));
+            Assert.Contains("7|Nested", File.ReadAllText(testFile));
+
+            _command.CommandText = "CREATE TEMP TABLE CS_ET_NESTED_DST (ID INT, VAL VARCHAR(20))";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = @$"INSERT INTO CS_ET_NESTED_DST SELECT * FROM EXTERNAL '{testFile}' USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{TempDir}')";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = "SELECT * FROM CS_ET_NESTED_DST";
+            using var reader = await _command.ExecuteReaderAsync(cancellationToken);
+            Assert.True(await reader.ReadAsync(cancellationToken));
+            Assert.Equal(7, reader.GetInt32(0));
+            Assert.Equal("Nested", reader.GetString(1));
+            Assert.False(await reader.ReadAsync(cancellationToken));
+        }
+        finally
+        {
+            if (File.Exists(testFile)) File.Delete(testFile);
+            if (Directory.Exists(Path.Combine(TempDir, "nested live path")))
+                Directory.Delete(Path.Combine(TempDir, "nested live path"), recursive: true);
+        }
+    }
+
+    [Fact(Timeout = 30000)]
+    public async Task ShouldRoundTripExternalTableViaForwardSlashPathUnderLocalDataDir()
+    {
+        var cancellationToken = TestContext.Current.CancellationToken;
+        string nestedDir = Path.Combine(TempDir, "forward slash path", "deeper");
+        string nativeFile = Path.Combine(nestedDir, "cs_et_forward.dat");
+        string sqlFile = nativeFile.Replace(Path.DirectorySeparatorChar, '/');
+        string sqlLogDir = TempDir.Replace(Path.DirectorySeparatorChar, '/');
+
+        try
+        {
+            if (Directory.Exists(nestedDir))
+                Directory.Delete(nestedDir, recursive: true);
+            Directory.CreateDirectory(nestedDir);
+
+            _command.CommandText = "DROP TABLE CS_ET_FORWARD_DST IF EXISTS";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            _command.CommandText = "CREATE TEMP TABLE CS_ET_FORWARD_SRC AS SELECT 8 AS ID, 'Slash' AS VAL";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = @$"CREATE EXTERNAL TABLE '{sqlFile}' USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{sqlLogDir}') AS SELECT * FROM CS_ET_FORWARD_SRC";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            Assert.True(File.Exists(nativeFile));
+            Assert.Contains("8|Slash", File.ReadAllText(nativeFile));
+
+            _command.CommandText = "CREATE TEMP TABLE CS_ET_FORWARD_DST (ID INT, VAL VARCHAR(20))";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = @$"INSERT INTO CS_ET_FORWARD_DST SELECT * FROM EXTERNAL '{sqlFile}' USING (REMOTESOURCE 'jdbc' DELIMITER '|' LOGDIR '{sqlLogDir}')";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+
+            _command.CommandText = "SELECT * FROM CS_ET_FORWARD_DST";
+            using var reader = await _command.ExecuteReaderAsync(cancellationToken);
+            Assert.True(await reader.ReadAsync(cancellationToken));
+            Assert.Equal(8, reader.GetInt32(0));
+            Assert.Equal("Slash", reader.GetString(1));
+            Assert.False(await reader.ReadAsync(cancellationToken));
+        }
+        finally
+        {
+            _command.CommandText = "DROP TABLE CS_ET_FORWARD_DST IF EXISTS";
+            await _command.ExecuteNonQueryAsync(cancellationToken);
+            if (File.Exists(nativeFile)) File.Delete(nativeFile);
+            if (Directory.Exists(Path.Combine(TempDir, "forward slash path")))
+                Directory.Delete(Path.Combine(TempDir, "forward slash path"), recursive: true);
         }
     }
 

@@ -24,8 +24,14 @@ public sealed class BulkCopyPerformanceLiveTests
             .ToArray();
 
         TimeSpan bulkElapsed;
-        await using (var connection = new NzConnection(
-                         Config.UserName, Config.Password, Config.Host, Config.DbName, Config.Port))
+        await using (var connection = new NzConnection(new NzConnectionStringBuilder
+        {
+            UserName = Config.UserName,
+            Password = Config.Password,
+            Host = Config.Host,
+            Port = Config.Port,
+            Database = Config.DbName,
+        }.ConnectionString))
         {
             CancellationToken cancellationToken = TestContext.Current.CancellationToken;
             await connection.OpenAsync(cancellationToken);

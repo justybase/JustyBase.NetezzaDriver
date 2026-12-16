@@ -20,7 +20,15 @@ public class ExternalBench
     [GlobalSetup]
     public void Setup()
     {
-        _nzNewConnection = new NzConnection(_userName, _password, _host, _dbName, _port);
+        _nzNewConnection = new NzConnection(new NzConnectionStringBuilder
+        {
+            UserName = _userName,
+            Password = _password,
+            Host = _host,
+            Port = _port,
+            Database = _dbName,
+            LocalDataDir = @"D:\TMP",
+        }.ConnectionString);
         _nzNewConnection.Open(ClientTypeId.SqlDotnet);
 
         _odbcConnection = new OdbcConnection($"Driver={{NetezzaSQL}};servername={_host};port={_port};database={_dbName};username={_userName};password={_password}");

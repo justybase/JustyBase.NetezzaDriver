@@ -33,6 +33,103 @@ public static class BackendTestMessages
     public static byte[] NoticeThenSuccess(string message, string tag = "SELECT 0")
         => Concat(Notice(message), Success(tag));
 
+    // EXTAB socket status codes carried inside 'U' / 'l' transfers.
+    private const int ExtabSockData = 1;
+    private const int ExtabSockDone = 3;
+
+    /// <summary>
+    /// Server asks the client to create a local unload destination ('u').
+    /// The parser skips 22 bytes of fixed structure, then reads a 4-byte file
+    /// name length and the UTF-8 file name.
+    /// </summary>
+    public static byte[] ExternalTableUnloadRequest(string fileName)
+    {
+        byte[] name = Encoding.UTF8.GetBytes(fileName);
+        byte[] payload = new byte[22 + 4 + name.Length];
+        BinaryPrimitives.WriteInt32BigEndian(payload.AsSpan(22, 4), name.Length);
+        name.CopyTo(payload.AsSpan(26));
+        return Frame((byte)'u', payload);
+    }
+
+    /// <summary>
+    /// Server sends unload data for the file opened by a preceding 'u':
+    /// one DATA block per chunk followed by DONE.
+    /// </summary>
+    public static byte[] ExternalTableUnloadData(params byte[][] chunks)
+    {
+        using var payload = new MemoryStream();
+        foreach (byte[] chunk in chunks)
+        {
+            WriteInt32(payload, ExtabSockData);
+            WriteInt32(payload, chunk.Length);
+            payload.Write(chunk);
+        }
+
+        WriteInt32(payload, ExtabSockDone);
+        return Frame((byte)'U', payload.ToArray());
+    }
+
+    /// <summary>
+    /// Server asks the client to stream a local file into the query ('l').
+    /// After the frame header the parser reads an unused int32 (the frame
+    /// payload length), the NUL-terminated file name, host version, format and
+    /// block size.
+    /// </summary>
+    public static byte[] ExternalTableLoadRequest(
+        string fileName,
+        int blockSize = 4096,
+        int format = 0,
+        int hostVersion = 1)
+    {
+        using var payload = new MemoryStream();
+        payload.Write(Encoding.UTF8.GetBytes(fileName));
+        payload.WriteByte(0);
+        WriteInt32(payload, hostVersion);
+        WriteInt32(payload, format);
+        WriteInt32(payload, blockSize);
+        return Frame((byte)'l', payload.ToArray());
+    }
+
+    /// <summary>
+    /// Server sends a related log/bad/stats file notification ('e').
+    /// The "logDirectoryLength" field is the byte count of the directory name
+    /// including its NUL terminator; it is followed by the NUL-terminated simple
+    /// file name, the log type and length-prefixed content chunks ending with
+    /// a zero length.
+    /// </summary>
+    public static byte[] ExternalTableFileTransferLog(
+        string logDirectory,
+        string fileName,
+        int logType,
+        params byte[][] chunks)
+    {
+        byte[] directory = Encoding.UTF8.GetBytes(logDirectory);
+        using var message = new MemoryStream();
+        message.WriteByte((byte)'e');
+        WriteInt32(message, FrameHeader);
+        WriteInt32(message, directory.Length + 1);
+        message.Write(directory);
+        message.WriteByte(0);
+        message.Write(Encoding.UTF8.GetBytes(fileName));
+        message.WriteByte(0);
+        WriteInt32(message, logType);
+        foreach (byte[] chunk in chunks)
+        {
+            WriteInt32(message, chunk.Length);
+            message.Write(chunk);
+        }
+
+        WriteInt32(message, 0);
+        return message.ToArray();
+    }
+
+    private static void WriteInt32(Stream stream, int value)
+    {
+        Span<byte> buffer = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(buffer, value);
+        stream.Write(buffer);
+    }
+
     public static byte[] Frame(byte code, ReadOnlySpan<byte> payload)
     {
         byte[] message = new byte[9 + payload.Length];

@@ -23,6 +23,12 @@ public sealed class NzReplayOptions
     public Action<string, int>? OnQuery { get; init; }
 
     /// <summary>
+    /// Observes the raw bytes received from the client, including binary
+    /// external-table transfer data that is not part of a query packet.
+    /// </summary>
+    public Action<byte[]>? OnClientData { get; init; }
+
+    /// <summary>
     /// Returns <c>true</c> to close the socket after the response, simulating a
     /// backend that dies in the middle of a result set.
     /// </summary>
@@ -127,6 +133,13 @@ public sealed class NzReplayServer : IAsyncDisposable
             int read = await stream.ReadAsync(readBuffer).ConfigureAwait(false);
             if (read <= 0)
                 break;
+
+            if (_options.OnClientData is { } onClientData)
+            {
+                byte[] received = new byte[read];
+                Array.Copy(readBuffer, received, read);
+                onClientData(received);
+            }
 
             for (int i = 0; i < read; i++)
                 pending.Add(readBuffer[i]);

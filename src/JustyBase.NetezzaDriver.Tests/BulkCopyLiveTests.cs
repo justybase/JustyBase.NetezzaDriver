@@ -135,8 +135,18 @@ public sealed class BulkCopyLiveTests
         Assert.Equal(4L, count.GetInt64(0));
     }
 
-    private static NzConnection NewConnection()
-        => new(Config.UserName, Config.Password, Config.Host, Config.DbName, Config.Port);
+    private static NzConnection NewConnection(NzConnectionStringBuilder? builder = null)
+    {
+        builder ??= new NzConnectionStringBuilder
+        {
+            Host = Config.Host,
+            Port = Config.Port,
+            Database = Config.DbName,
+            UserName = Config.UserName,
+            Password = Config.Password,
+        };
+        return new NzConnection(builder.ConnectionString);
+    }
 
     private sealed record FallbackText(string Value)
     {
