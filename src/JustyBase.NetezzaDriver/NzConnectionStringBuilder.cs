@@ -187,6 +187,26 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
         set => this["ExternalTableTransfers"] = value.ToString();
     }
 
+    /// <summary>
+    /// Opt-in compatibility mode for external-table local files. When
+    /// <c>false</c> (the default, secure mode), ordinary load sources, unload
+    /// targets and log files require <see cref="LocalDataDir"/> confinement
+    /// and logs are written inside <see cref="LocalDataDir"/>. When <c>true</c>,
+    /// literal file paths declared in the current <c>EXTERNAL</c> statement
+    /// are honored without <see cref="LocalDataDir"/>, and server log files
+    /// are written to the matching <c>LOGDIR</c> declared in that statement.
+    /// The statement/direction/exact-match transfer gate and all file-name,
+    /// link, device-path and per-statement limits remain in force.
+    /// <see cref="ExternalTableTransfers"/>=<c>false</c> still disables every
+    /// transfer. Enabling this option weakens file confinement; use it only
+    /// with trusted servers or for migration compatibility.
+    /// </summary>
+    public bool HonorDeclaredExternalPaths
+    {
+        get => GetBool("HonorDeclaredExternalPaths", false);
+        set => this["HonorDeclaredExternalPaths"] = value.ToString();
+    }
+
     /// <summary>Default seconds a pooled connection may remain idle before it is probed with SELECT 1 on checkout.</summary>
     public const int DefaultConnectionValidationInterval = 30;
 
@@ -515,6 +535,7 @@ public sealed class NzConnectionStringBuilder : DbConnectionStringBuilder
             ConnectionLifetime = ConnectionLifetime,
             BulkInsert = BulkInsert,
             ExternalTableTransfers = ExternalTableTransfers,
+            HonorDeclaredExternalPaths = HonorDeclaredExternalPaths,
             ConnectionValidationInterval = ConnectionValidationInterval,
             CharVarcharEncoding = CharVarcharEncoding,
             SendClientOsUser = SendClientOsUser,

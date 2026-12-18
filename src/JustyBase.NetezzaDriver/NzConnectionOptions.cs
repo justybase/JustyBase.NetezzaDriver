@@ -151,6 +151,7 @@ internal sealed record NzConnectionSettings(
     int ConnectionValidationInterval,
     bool BulkInsert,
     bool ExternalTableTransfers,
+    bool HonorDeclaredExternalPaths,
     SslMode? SslMode,
     SecurityLevelCode? SecurityLevel,
     string? SslCertFilePath,

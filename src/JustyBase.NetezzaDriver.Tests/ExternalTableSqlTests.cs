@@ -246,6 +246,37 @@ public sealed class ExternalTableSqlTests
     }
 
     [Fact]
+    public void MultipleLogDirectories_ResolveTheMatchingDeclaredEntry()
+    {
+        string first = Path.Combine("logs", "first");
+        string second = Path.Combine("logs", "second");
+        string sql =
+            $"SELECT * FROM EXTERNAL 'C:\\data\\a.csv' " +
+            $"USING (REMOTESOURCE 'jdbc' LOGDIR '{first}' LOGDIR '{second}')";
+
+        var analysis = ExternalTableSql.Analyze(sql);
+
+        Assert.True(analysis.TryGetDeclaredLogDirectory(second, out string declaredSecond));
+        Assert.Equal(second, declaredSecond);
+        Assert.True(analysis.TryGetDeclaredLogDirectory(Path.GetFullPath(second), out string declaredNormalized));
+        Assert.Equal(second, declaredNormalized);
+        Assert.False(analysis.TryGetDeclaredLogDirectory(Path.Combine("logs", "third"), out _));
+        Assert.False(analysis.TryGetDeclaredLogDirectory(null, out _));
+    }
+
+    [Fact]
+    public void MissingOrUnparseableLogDirectories_NeverResolveADeclaredEntry()
+    {
+        var withoutLogDir = ExternalTableSql.Analyze(
+            "SELECT * FROM EXTERNAL 'C:\\data\\a.csv' USING (REMOTESOURCE 'jdbc')");
+        var unparseable = ExternalTableSql.Analyze(
+            "SELECT * FROM EXTERNAL 'C:\\data\\a.csv' USING (REMOTESOURCE 'jdbc' LOGDIR 'C:\\logs') /* unterminated");
+
+        Assert.False(withoutLogDir.TryGetDeclaredLogDirectory(@"C:\logs", out _));
+        Assert.False(unparseable.TryGetDeclaredLogDirectory(@"C:\logs", out _));
+    }
+
+    [Fact]
     public void CreateTableAsSelectFromExternal_AuthorizesLoadPathAndLogDirectory()
     {
         const string sql =

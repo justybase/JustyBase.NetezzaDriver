@@ -117,6 +117,25 @@ internal static class ExternalTableSql
         internal bool MatchesLogDirectory(string? serverLogDirectory)
             => MatchLogDirectoryIndex(serverLogDirectory) >= 0;
 
+        /// <summary>
+        /// Resolves the declared LOGDIR entry matching the server-named log
+        /// directory. The returned value is the literal declared by the
+        /// statement, never the server-supplied string, so it can safely be
+        /// used as a local destination in the opt-in compatibility mode.
+        /// </summary>
+        internal bool TryGetDeclaredLogDirectory(string? serverLogDirectory, out string declaredLogDirectory)
+        {
+            int index = MatchLogDirectoryIndex(serverLogDirectory);
+            if (index < 0)
+            {
+                declaredLogDirectory = string.Empty;
+                return false;
+            }
+
+            declaredLogDirectory = _logDirectories[index];
+            return true;
+        }
+
         private static int MatchPathIndex(string? serverValue, string[] declared)
         {
             if (serverValue is null || declared.Length == 0)

@@ -341,6 +341,7 @@ public sealed partial class NzConnection
             LoggerFactory = _loggerFactory,
             BulkInsert = _bulkInsertEnabled,
             ExternalTableTransfers = _externalTableTransfers,
+            HonorDeclaredExternalPaths = _honorDeclaredExternalPaths,
             SendClientOsUser = _sendClientOsUser,
             TcpKeepAlive = _tcpKeepAlive,
             TcpKeepAliveIdle = _tcpKeepAliveIdleSeconds,

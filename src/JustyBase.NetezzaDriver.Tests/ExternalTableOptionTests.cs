@@ -108,4 +108,116 @@ public sealed class ExternalTableOptionTests
         Assert.Contains("ExternalTableTransfers=True", enabled.ConnectionString, StringComparison.Ordinal);
         Assert.Contains("ExternalTableTransfers=False", disabled.ConnectionString, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void HonorDeclaredExternalPaths_DefaultsToFalse()
+    {
+        using var connection = new NzConnection(BaseConnectionString);
+        var builder = new NzConnectionStringBuilder();
+
+        Assert.False(connection.HonorDeclaredExternalPathsConfigured);
+        Assert.False(builder.HonorDeclaredExternalPaths);
+        Assert.Contains("HonorDeclaredExternalPaths=False", connection.ConnectionString, StringComparison.Ordinal);
+        Assert.Contains("HonorDeclaredExternalPaths=False", connection.SafeConnectionString, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("True")]
+    [InlineData("1")]
+    [InlineData("yes")]
+    [InlineData("on")]
+    public void HonorDeclaredExternalPaths_AcceptsTrueSpellings(string value)
+    {
+        using var connection = new NzConnection(
+            $"{BaseConnectionString};HonorDeclaredExternalPaths={value}");
+
+        Assert.True(connection.HonorDeclaredExternalPathsConfigured);
+        Assert.True(connection.ExternalTableTransfersConfigured);
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData("False")]
+    [InlineData("0")]
+    [InlineData("no")]
+    [InlineData("off")]
+    public void HonorDeclaredExternalPaths_AcceptsFalseSpellings(string value)
+    {
+        using var connection = new NzConnection(
+            $"{BaseConnectionString};HonorDeclaredExternalPaths={value}");
+
+        Assert.False(connection.HonorDeclaredExternalPathsConfigured);
+    }
+
+    [Theory]
+    [InlineData("sometimes")]
+    [InlineData("2")]
+    public void HonorDeclaredExternalPaths_RejectsInvalidValues(string value)
+    {
+        var error = Assert.Throws<NetezzaException>(
+            () => new NzConnection($"{BaseConnectionString};HonorDeclaredExternalPaths={value}"));
+
+        Assert.Contains("HonorDeclaredExternalPaths", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HonorDeclaredExternalPaths_RoundTripsThroughBuilderAndSafeString()
+    {
+        var builder = new NzConnectionStringBuilder
+        {
+            Host = "nz.example",
+            Database = "JUST_DATA",
+            UserName = "admin",
+            Password = "secret",
+            HonorDeclaredExternalPaths = true,
+        };
+
+        Assert.True(builder.HonorDeclaredExternalPaths);
+        Assert.Contains("HonorDeclaredExternalPaths=True", builder.ConnectionString, StringComparison.Ordinal);
+        Assert.Contains("HonorDeclaredExternalPaths=True", builder.SafeConnectionString, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", builder.SafeConnectionString, StringComparison.Ordinal);
+
+        using var connection = new NzConnection(builder.ConnectionString);
+        Assert.True(connection.HonorDeclaredExternalPathsConfigured);
+        Assert.Contains("HonorDeclaredExternalPaths=True", connection.ConnectionString, StringComparison.Ordinal);
+        Assert.Contains("HonorDeclaredExternalPaths=True", connection.SafeConnectionString, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", connection.SafeConnectionString, StringComparison.Ordinal);
+
+        using var reparsed = new NzConnection(connection.ConnectionString);
+        Assert.True(reparsed.HonorDeclaredExternalPathsConfigured);
+    }
+
+    [Fact]
+    public void HonorDeclaredExternalPaths_LowercaseKey_IsAccepted()
+    {
+        using var connection = new NzConnection(
+            $"{BaseConnectionString};honordeclaredexternalpaths=true");
+
+        Assert.True(connection.HonorDeclaredExternalPathsConfigured);
+    }
+
+    [Fact]
+    public void HonorDeclaredExternalPaths_IsIncludedInConnectionStringForPoolKeyIsolation()
+    {
+        using var secure = new NzConnection(
+            $"{BaseConnectionString};Pooling=true;MaxPoolSize=1");
+        using var compatibility = new NzConnection(
+            $"{BaseConnectionString};Pooling=true;MaxPoolSize=1;HonorDeclaredExternalPaths=true");
+
+        Assert.NotEqual(secure.ConnectionString, compatibility.ConnectionString);
+        Assert.Contains("HonorDeclaredExternalPaths=False", secure.ConnectionString, StringComparison.Ordinal);
+        Assert.Contains("HonorDeclaredExternalPaths=True", compatibility.ConnectionString, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HonorDeclaredExternalPaths_DoesNotOverrideKillSwitch()
+    {
+        using var connection = new NzConnection(
+            $"{BaseConnectionString};HonorDeclaredExternalPaths=true;ExternalTableTransfers=false");
+
+        Assert.True(connection.HonorDeclaredExternalPathsConfigured);
+        Assert.False(connection.ExternalTableTransfersConfigured);
+        Assert.False(connection.BulkInsertEnabled);
+    }
 }

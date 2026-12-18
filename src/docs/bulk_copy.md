@@ -83,8 +83,14 @@ that; total rendered row width is limited to 64,000 bytes.
 - `ExternalTableTransfers = false` is the security kill switch for all
   server-requested external-table transfers. It also makes `BulkInsertEnabled`
   false, so `NzBulkCopy` uses the same row-by-row fallback. See
-  `LocalDataDir` and `ExternalTableTransfers` in
+  `LocalDataDir`, `HonorDeclaredExternalPaths` and `ExternalTableTransfers` in
   [connection_options.md](connection_options.md#external-table-local-files).
+- `HonorDeclaredExternalPaths = true` is an opt-in compatibility mode for
+  ordinary external-table SQL (literal load/unload paths and declared
+  `LOGDIR` destinations). It does not change `NzBulkCopy`: rows still stream
+  from memory under the generated marker, no local file is opened, and server
+  log payloads during a bulk transfer are drained without creating files. The
+  `ExternalTableTransfers = false` kill switch still takes precedence.
 
 The generated statement names a one-off marker such as `NZ_BULK_<guid>` in
 `FROM EXTERNAL '<marker>'`. A load transfer is accepted only when the server

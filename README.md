@@ -137,6 +137,7 @@ var builder = new NzConnectionStringBuilder
     Password = "pass",
     Port = 5480,
     BulkInsert = true,   // NzBulkCopy external-table transfer (default)
+    HonorDeclaredExternalPaths = false, // opt-in compatibility mode; keep false for confinement
     SslMode = SslMode.VerifyFull,
     SslCertFilePath = @"C:\certs\netezza-ca.pem",
     CharVarcharEncoding = CharEncoding.Latin1,
@@ -293,8 +294,16 @@ force row-by-row inserts, set `BulkInsert = false` in
 Setting `ExternalTableTransfers=false` refuses every server-requested
 external-table transfer and likewise forces the row-by-row fallback.
 Ordinary external-table SQL (not `NzBulkCopy`) additionally requires
-`LocalDataDir` and a literal path in the statement; see `LocalDataDir` and
-`ExternalTableTransfers` in
+`LocalDataDir` by default and a literal path in the statement; server log
+files are written inside `LocalDataDir`. For migration from 1.14.x where
+literal SQL paths and `LOGDIR` must be honored, set
+`HonorDeclaredExternalPaths=true` in the connection string or
+`NzConnectionStringBuilder`. It allows load/unload files outside
+`LocalDataDir` and writes logs to the matching declared `LOGDIR`, while the
+statement/direction/exact-match gate, log validation, device-path/link checks
+and `ExternalTableTransfers=false` kill switch remain in force. This opt-in
+weakens file confinement — use it only with trusted servers. See
+`HonorDeclaredExternalPaths`, `LocalDataDir` and `ExternalTableTransfers` in
 [`src/docs/connection_options.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/connection_options.md#external-table-local-files).
 The bulk statement is atomic at the statement level; fallback inserts follow
 the connection's normal transaction/autocommit behavior.

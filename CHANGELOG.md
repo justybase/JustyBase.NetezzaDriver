@@ -2,6 +2,46 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 2.0.0
+
+### Added
+
+- `HonorDeclaredExternalPaths` connection option (default `false`) on
+  `NzConnectionStringBuilder`, in `ConnectionString`/`SafeConnectionString`
+  and in the transparent-pool key. The option is strictly opt-in; the default
+  preserves the 1.15.1 hardening and error messages.
+- With `HonorDeclaredExternalPaths=true`, external-table load and unload
+  transfers honor the literal path declared in the current `EXTERNAL`
+  statement without requiring or confining to `LocalDataDir`. The
+  statement/direction/exact-match/single-use gate from 1.15 remains.
+- With `HonorDeclaredExternalPaths=true`, server log files are written to the
+  matching `LOGDIR` declared in the current statement (selecting the matching
+  entry when several are declared), never to `LocalDataDir`; different
+  statements on one connection write to their own declared directories. A
+  statement without `LOGDIR` still drains and ignores log payloads without
+  writing or faulting.
+- Log name/type validation, the three-log limit, unique `(name, type)` pairs,
+  no-overwrite `.2`/`.3` suffixes, device-path refusal and target
+  link/reparse-point checks remain in force in both modes. Missing target
+  directories are reported clearly and never created automatically.
+- `ExternalTableTransfers=false` still takes precedence over the new option;
+  `NzBulkCopy` behavior is unchanged.
+
+### Security
+
+- `HonorDeclaredExternalPaths=true` deliberately weakens file confinement and
+  allows transfers to literal paths/`LOGDIR`s declared in SQL. Use it only
+  with trusted servers and for 1.14.x migration compatibility; keep the
+  default `false` otherwise. See `SECURITY.md`.
+
+### Tests
+
+- Coverage for the default refusals, opt-in load/unload outside
+  `LocalDataDir`, declared `LOGDIR` destination selection across instructions
+  and multiple declarations, `LocalDataDir` precedence, missing/log validation
+  and collision safeguards, kill-switch priority, option round-tripping and
+  pool-key separation.
+
 ## 1.15.1
 
 ### Fixed

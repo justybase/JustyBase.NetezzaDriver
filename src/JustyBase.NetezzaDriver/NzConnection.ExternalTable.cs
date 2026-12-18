@@ -125,8 +125,11 @@ public sealed partial class NzConnection
 
     // Resolves an external-table local path. Named pipes are handed to
     // FileStream untouched (probing them with FileInfo consumes the server's
-    // only listening instance). Every other path needs LocalDataDir and must
-    // stay inside it; a device path is refused outright.
+    // only listening instance). A device path is refused outright. By
+    // default every other path needs LocalDataDir and must stay inside it;
+    // with HonorDeclaredExternalPaths the literal path gate from the sent
+    // statement is the only path authorization and LocalDataDir does not
+    // confine the file.
     internal string ResolveLocalFilePath(string fileName)
     {
         if (IsNamedPipePath(fileName))
@@ -138,6 +141,9 @@ public sealed partial class NzConnection
                 $"Refusing external-table file '{fileName}': device paths are not allowed. " +
                 "Only a Windows named pipe (\\\\.\\pipe\\NAME) is accepted.");
         }
+
+        if (_honorDeclaredExternalPaths)
+            return Path.GetFullPath(fileName);
 
         if (string.IsNullOrWhiteSpace(_localDataDir))
         {
@@ -161,6 +167,26 @@ public sealed partial class NzConnection
 
         EnsureNoLinkedAncestor(full, root);
         return full;
+    }
+
+    // The driver never creates external-table directories, including in the
+    // opt-in mode that honors literal SQL paths. Fail with the missing
+    // directory named instead of a generic file-open error.
+    private static void EnsureParentDirectoryExists(string fullPath, string description)
+    {
+        if (IsNamedPipePath(fullPath))
+            return;
+
+        string? directory = Path.GetDirectoryName(fullPath);
+        if (string.IsNullOrEmpty(directory))
+            return;
+
+        if (!Directory.Exists(directory))
+        {
+            throw new NetezzaException(
+                $"The directory '{directory}' for {description} '{fullPath}' does not exist or is not a directory. " +
+                "The driver does not create directories automatically.");
+        }
     }
 
     // A file directly inside LocalDataDir is fine, but a directory between the
@@ -233,12 +259,16 @@ public sealed partial class NzConnection
     private NetezzaException RefuseExternalTransfer(string detail)
     {
         _protocolFaulted = true;
+        string guidance = _honorDeclaredExternalPaths
+            ? "Transfers are only accepted for statements that name an EXTERNAL table with REMOTESOURCE " +
+              "in the matching direction. Set ExternalTableTransfers=false if the application does not use external tables."
+            : "External-table files require LocalDataDir, and transfers are only accepted for statements " +
+              "that name an EXTERNAL table with REMOTESOURCE in the matching direction. Set " +
+              "ExternalTableTransfers=false if the application does not use external tables.";
         return new NetezzaException(
             $"Refusing a server-requested external-table file transfer: {detail}. " +
             "The connection is no longer safe to reuse; reconnect is required. " +
-            "External-table files require LocalDataDir, and transfers are only accepted for statements " +
-            "that name an EXTERNAL table with REMOTESOURCE in the matching direction. Set " +
-            "ExternalTableTransfers=false if the application does not use external tables.");
+            guidance);
     }
 
     private void EnsureLoadPathAllowed(string serverPath)
@@ -293,6 +323,8 @@ public sealed partial class NzConnection
     internal FileStream OpenUnloadFile(string requestedPath, bool useAsync)
     {
         string full = ResolveLocalFilePath(requestedPath);
+        if (_honorDeclaredExternalPaths)
+            EnsureParentDirectoryExists(full, "external-table unload target");
         if (IsLinkOrReparsePoint(full))
         {
             throw new NetezzaException(
@@ -365,6 +397,8 @@ public sealed partial class NzConnection
     private string ResolveLoadFilePath(string fileName)
     {
         string full = ResolveLocalFilePath(fileName);
+        if (_honorDeclaredExternalPaths)
+            EnsureParentDirectoryExists(full, "external-table load source");
         if (IsLinkOrReparsePoint(full))
         {
             throw new NetezzaException(
@@ -708,8 +742,8 @@ public sealed partial class NzConnection
                 }
                 else
                 {
-                    AuthorizeLogTransfer(logDir, filename, logType);
-                    if (!GetFileFromBE(filename, logType))
+                    string declaredLogDir = AuthorizeLogTransfer(logDir, filename, logType);
+                    if (!GetFileFromBE(filename, logType, declaredLogDir))
                     {
                         _logger?.LogDebug("Error in writing file received from BE");
                     }
@@ -904,8 +938,8 @@ public sealed partial class NzConnection
                 }
                 else
                 {
-                    AuthorizeLogTransfer(logDir, filename, logType);
-                    if (!await GetFileFromBEAsync(filename, logType, cancellationToken).ConfigureAwait(false))
+                    string declaredLogDir = AuthorizeLogTransfer(logDir, filename, logType);
+                    if (!await GetFileFromBEAsync(filename, logType, declaredLogDir, cancellationToken).ConfigureAwait(false))
                     {
                         _logger?.LogDebug("Error in writing file received from BE");
                     }
@@ -1169,12 +1203,18 @@ public sealed partial class NzConnection
         }
     }
 
-    // Opens a server-supplied log/bad/stats file. The file always lands inside
-    // LocalDataDir: the server's LOGDIR is only used for the exact-match check
-    // in the message handler, never as a write target. The name must be a
-    // simple file name, and a taken name gets a fresh ".2"/".3" suffix so a
-    // log is never overwritten.
-    private FileStream? OpenRelatedLogFile(string filename, int logType, bool useAsync, out string fullpath)
+    // Opens a server-supplied log/bad/stats file. By default the file always
+    // lands inside LocalDataDir. With HonorDeclaredExternalPaths enabled it
+    // lands in the matching LOGDIR declared by the current statement instead
+    // (the server's LOGDIR value is only used for the exact-match check, never
+    // as a write target). The name must be a simple file name, and a taken
+    // name gets a fresh ".2"/".3" suffix so a log is never overwritten.
+    private FileStream? OpenRelatedLogFile(
+        string filename,
+        int logType,
+        bool useAsync,
+        string declaredLogDirectory,
+        out string fullpath)
     {
         string extension = logType switch
         {
@@ -1187,14 +1227,46 @@ public sealed partial class NzConnection
 
         ValidateLogFileName(filename);
 
-        if (string.IsNullOrWhiteSpace(_localDataDir))
+        if (_honorDeclaredExternalPaths)
         {
-            throw RefuseExternalTransfer(
-                "LocalDataDir is not configured");
-        }
+            if (string.IsNullOrWhiteSpace(declaredLogDirectory) || IsDevicePath(declaredLogDirectory))
+            {
+                throw new NetezzaException(
+                    $"External-table log directory '{declaredLogDirectory}' is not a usable local directory path.");
+            }
 
-        fullpath = Path.GetFullPath(Path.Combine(_localDataDir, filename) + extension);
-        fullpath = ResolveLocalFilePath(fullpath);
+            string logRoot;
+            try
+            {
+                logRoot = Path.GetFullPath(declaredLogDirectory);
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException or System.Security.SecurityException)
+            {
+                throw new NetezzaException(
+                    $"External-table log directory '{declaredLogDirectory}' is not a valid local directory path.", ex);
+            }
+
+            if (!Directory.Exists(logRoot))
+            {
+                throw new NetezzaException(
+                    $"External-table log directory '{declaredLogDirectory}' does not exist or is not a directory. " +
+                    "The driver does not create directories automatically.");
+            }
+
+            fullpath = Path.GetFullPath(Path.Combine(logRoot, filename + extension));
+            fullpath = ResolveLocalFilePath(fullpath);
+        }
+        else
+        {
+            if (string.IsNullOrWhiteSpace(_localDataDir))
+            {
+                throw RefuseExternalTransfer(
+                    "LocalDataDir is not configured");
+            }
+
+            fullpath = Path.GetFullPath(Path.Combine(_localDataDir, filename) + extension);
+            fullpath = ResolveLocalFilePath(fullpath);
+        }
 
         if (IsLinkOrReparsePoint(fullpath))
         {
@@ -1254,9 +1326,9 @@ public sealed partial class NzConnection
         }
     }
 
-    private void AuthorizeLogTransfer(string logDir, string filename, int logType)
+    private string AuthorizeLogTransfer(string logDir, string filename, int logType)
     {
-        if (!_currentExternalSql.MatchesLogDirectory(logDir))
+        if (!_currentExternalSql.TryGetDeclaredLogDirectory(logDir, out string declaredLogDirectory))
         {
             throw RefuseExternalTransfer(
                 $"the server named log directory '{logDir}', which the current statement did not declare in LOGDIR");
@@ -1283,6 +1355,7 @@ public sealed partial class NzConnection
         }
 
         _logTransferCount++;
+        return declaredLogDirectory;
     }
 
     // A log name comes from the server: it must be one plain file name, with
@@ -1300,11 +1373,16 @@ public sealed partial class NzConnection
         }
     }
 
-    private bool GetFileFromBE(string filename, int logType)
+    private bool GetFileFromBE(string filename, int logType, string declaredLogDirectory)
     {
         bool status = true;
 
-        FileStream? fh = OpenRelatedLogFile(filename, logType, useAsync: false, out string fullpath);
+        FileStream? fh = OpenRelatedLogFile(
+            filename,
+            logType,
+            useAsync: false,
+            declaredLogDirectory,
+            out string fullpath);
         if (fh is null)
         {
             throw new InvalidOperationException("External table transfer file was not opened.");
@@ -1353,11 +1431,20 @@ public sealed partial class NzConnection
         return status;
     }
 
-    private async Task<bool> GetFileFromBEAsync(string filename, int logType, CancellationToken cancellationToken = default)
+    private async Task<bool> GetFileFromBEAsync(
+        string filename,
+        int logType,
+        string declaredLogDirectory,
+        CancellationToken cancellationToken = default)
     {
         bool status = true;
 
-        FileStream? fh = OpenRelatedLogFile(filename, logType, useAsync: true, out string fullpath);
+        FileStream? fh = OpenRelatedLogFile(
+            filename,
+            logType,
+            useAsync: true,
+            declaredLogDirectory,
+            out string fullpath);
         if (fh is null)
         {
             throw new InvalidOperationException("External table transfer file was not opened.");

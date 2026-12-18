@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 1.15.x | Yes |
-| < 1.15 | No |
+| 2.0.x | Yes |
+| < 2.0 | No |
 
 ## Reporting a vulnerability
 
@@ -90,12 +90,25 @@ the driver's own statements issued while opening a connection — are refused.
 Ordinary local files additionally require `LocalDataDir` and must stay inside
 it; the target and intermediate directories below that root must not be links
 or reparse points. Windows device paths are refused except a simple named
-pipe (`\\.\pipe\NAME`, Windows only). Server log files are always written
+pipe (`\\.\pipe\NAME`, Windows only). By default server log files are written
 inside `LocalDataDir` under a validated simple name, never at the server's
 directory, and never overwrite an existing log. `ExternalTableTransfers=false`
 disables every transfer and forces `NzBulkCopy` to row-by-row inserts. A
 refused transfer faults the session: close the connection and reconnect rather
 than reusing it through a pool.
+
+`HonorDeclaredExternalPaths` defaults to `false` and keeps the behavior
+above. Setting it to `true` deliberately weakens file confinement for
+migration compatibility: literal external-table load/unload paths declared in
+SQL are honored without `LocalDataDir` (and may lie outside it), and server
+log files are written to the matching `LOGDIR` declared in the current
+statement instead of `LocalDataDir`. The statement/direction/exact-match gate,
+device-path and target-link checks, log name/type/limit validation,
+`ExternalTableTransfers=false` priority, fault-on-refusal behavior and
+`NzBulkCopy` semantics remain in force, and directories are never created
+automatically. Enable this option only for trusted servers and trusted SQL /
+1.14.x migration compatibility; do not use it to compensate for untrusted
+input or an untrusted appliance.
 
 Residual risks remain by design: the check is path-based rather than
 handle-based, so a local attacker who can swap entries inside a writable
