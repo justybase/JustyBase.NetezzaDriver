@@ -9,6 +9,7 @@ namespace JustyBase.NetezzaDriver.Tests;
 /// transparent pooling, Session.* settings, explicit-pool dirty-session
 /// disposal, and external-file safety.
 /// </summary>
+[Collection("Timing")]
 [Trait("Category", "Unit")]
 public sealed class SessionStateAndPoolingTests
 {

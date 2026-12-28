@@ -62,8 +62,20 @@ jobs:
       - name: Build
         run: dotnet build ./src/JustyBase.NetezzaDriver.slnx -c Release --no-restore
 
+      # Run one target framework at a time: `dotnet test` on a multi-targeted
+      # test project starts all TFM test modules concurrently, and starving
+      # thread-pool timers across four processes makes deadline-based tests
+      # (command timeout, cancellation drain) flaky on shared runners.
       - name: Unit tests
-        run: dotnet test ./src/JustyBase.NetezzaDriver.Tests/JustyBase.NetezzaDriver.Tests.csproj -c Release --no-build --filter "Category=Unit"
+        shell: pwsh
+        run: |
+          foreach ($tfm in 'net8.0', 'net9.0', 'net10.0', 'net11.0') {
+            Write-Host "::group::Unit tests ($tfm)"
+            dotnet test ./src/JustyBase.NetezzaDriver.Tests/JustyBase.NetezzaDriver.Tests.csproj -c Release --no-build -f $tfm --filter "Category=Unit"
+            $code = $LASTEXITCODE
+            Write-Host "::endgroup::"
+            if ($code -ne 0) { exit $code }
+          }
 
       - name: Pack
         if: matrix.os == 'ubuntu-latest'

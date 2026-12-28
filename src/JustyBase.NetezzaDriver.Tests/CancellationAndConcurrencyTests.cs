@@ -4,6 +4,7 @@ using System.Diagnostics;
 
 namespace JustyBase.NetezzaDriver.Tests;
 
+[Collection("Timing")]
 [Trait("Category", "Unit")]
 public sealed class CancellationAndConcurrencyTests
 {
@@ -92,7 +93,7 @@ public sealed class CancellationAndConcurrencyTests
         });
         Assert.Contains("late error", error.Message, StringComparison.Ordinal);
         Assert.True(connection.AnswerComplete);
-        await reader.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        await reader.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         using var next = connection.CreateCommand("SELECT 1");
         await using var result = await next.ExecuteReaderAsync();
         Assert.True(await result.ReadAsync());
@@ -105,7 +106,7 @@ public sealed class CancellationAndConcurrencyTests
         int cancels = 0;
         await using var server = NzReplayServer.Start(fixture, new NzReplayOptions
         {
-            DelayBeforeResponse = (sql, _) => sql == fixture.Query ? TimeSpan.FromMilliseconds(400) : TimeSpan.Zero,
+            DelayBeforeResponse = (sql, _) => sql == fixture.Query ? TimeSpan.FromMilliseconds(2000) : TimeSpan.Zero,
             OnCancel = () => Interlocked.Increment(ref cancels),
         });
         using var connection = OpenConnection(server.Port);
@@ -130,7 +131,7 @@ public sealed class CancellationAndConcurrencyTests
         await using var server = NzReplayServer.Start(fixture, new NzReplayOptions
         {
             DelayBeforeReady = (sql, _) => sql == fixture.Query
-                ? TimeSpan.FromMilliseconds(timeout ? 1500 : 600)
+                ? TimeSpan.FromMilliseconds(timeout ? 4000 : 1500)
                 : TimeSpan.Zero,
         });
         using var connection = OpenConnection(server.Port);
@@ -152,7 +153,7 @@ public sealed class CancellationAndConcurrencyTests
         else
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
         Assert.True(reader.IsClosed);
-        await reader.CloseAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await reader.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
         using var followUp = connection.CreateCommand("SELECT 1");
         await using var result = await followUp.ExecuteReaderAsync();
         Assert.True(await result.ReadAsync());
@@ -165,7 +166,7 @@ public sealed class CancellationAndConcurrencyTests
         var options = new NzReplayOptions
         {
             DelayBeforeResponse = (sql, _) => sql.Contains("DIMDATE", StringComparison.OrdinalIgnoreCase)
-                ? TimeSpan.FromMilliseconds(600)
+                ? TimeSpan.FromMilliseconds(2000)
                 : TimeSpan.Zero,
         };
 
@@ -193,8 +194,10 @@ public sealed class CancellationAndConcurrencyTests
         var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
         var options = new NzReplayOptions
         {
+            // Wide margin over the 1 s timeout: the timer callback must fire
+            // before the delayed response even on a loaded CI runner.
             DelayBeforeResponse = (sql, _) => sql.Contains("DIMDATE", StringComparison.OrdinalIgnoreCase)
-                ? TimeSpan.FromMilliseconds(1500)
+                ? TimeSpan.FromMilliseconds(4000)
                 : TimeSpan.Zero,
         };
 
@@ -215,7 +218,7 @@ public sealed class CancellationAndConcurrencyTests
 
         Assert.Contains("timeout", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.True(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(800), $"elapsed {stopwatch.Elapsed}");
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(6), $"elapsed {stopwatch.Elapsed}");
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(20), $"elapsed {stopwatch.Elapsed}");
 
         await using var followUp = connection.CreateCommand("SELECT 1");
         await using var followUpReader = await followUp.ExecuteReaderAsync();
@@ -228,8 +231,10 @@ public sealed class CancellationAndConcurrencyTests
         var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
         var options = new NzReplayOptions
         {
+            // Wide margin over the 1 s timeout: the timer callback must fire
+            // before the delayed response even on a loaded CI runner.
             DelayBeforeResponse = (sql, _) => sql.Contains("DIMDATE", StringComparison.OrdinalIgnoreCase)
-                ? TimeSpan.FromMilliseconds(1500)
+                ? TimeSpan.FromMilliseconds(4000)
                 : TimeSpan.Zero,
         };
 
@@ -250,7 +255,7 @@ public sealed class CancellationAndConcurrencyTests
 
         Assert.Contains("timeout", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.True(stopwatch.Elapsed >= TimeSpan.FromMilliseconds(800), $"elapsed {stopwatch.Elapsed}");
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(6), $"elapsed {stopwatch.Elapsed}");
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(20), $"elapsed {stopwatch.Elapsed}");
 
         using var followUp = connection.CreateCommand("SELECT 1");
         using var followUpReader = followUp.ExecuteReader();

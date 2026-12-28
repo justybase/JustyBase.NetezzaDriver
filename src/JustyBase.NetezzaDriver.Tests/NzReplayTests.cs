@@ -8,6 +8,7 @@ namespace JustyBase.NetezzaDriver.Tests;
 /// loopback, with no database. Validates that the fixture is usable and that the
 /// client parses the recorded result set correctly.
 /// </summary>
+[Collection("Timing")]
 [Trait("Category", "Unit")]
 public sealed class NzReplayTests
 {

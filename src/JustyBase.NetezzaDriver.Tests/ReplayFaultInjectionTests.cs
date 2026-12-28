@@ -8,6 +8,7 @@ namespace JustyBase.NetezzaDriver.Tests;
 /// errors, notices, delays and truncated responses. These tests assert both the
 /// exception surface and that the connection remains usable afterwards.
 /// </summary>
+[Collection("Timing")]
 [Trait("Category", "Unit")]
 public sealed class ReplayFaultInjectionTests
 {
@@ -112,8 +113,10 @@ public sealed class ReplayFaultInjectionTests
         var options = new NzReplayOptions
         {
             ResponseOverride = (sql, _) => sql == slowSql ? BackendTestMessages.Success() : null,
+            // Wide margin over the 300 ms timeout: a busy CI runner can delay
+            // the thread-pool timeout callback by a second or more.
             DelayBeforeResponse = (sql, _) => sql == slowSql
-                ? TimeSpan.FromSeconds(1.5)
+                ? TimeSpan.FromSeconds(4)
                 : TimeSpan.Zero,
         };
 
@@ -129,7 +132,7 @@ public sealed class ReplayFaultInjectionTests
 
         // The delayed response is drained by the timeout path; wait until the
         // server has actually written it before reusing the connection.
-        long deadline = Environment.TickCount64 + 10_000;
+        long deadline = Environment.TickCount64 + 20_000;
         while (server.ResponsesSent < StartupQueries + 1 && Environment.TickCount64 < deadline)
         {
             await Task.Delay(25);

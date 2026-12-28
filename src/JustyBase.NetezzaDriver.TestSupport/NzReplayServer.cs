@@ -59,6 +59,7 @@ public sealed class NzReplayServer : IAsyncDisposable
     private readonly object _sync = new();
     private volatile bool _stopped;
     private int _responsesSent;
+    private long _cancelGeneration;
     private Task? _acceptTask;
 
     public int Port { get; }
@@ -156,6 +157,9 @@ public sealed class NzReplayServer : IAsyncDisposable
                 System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(CollectionsMarshal.AsSpan(pending)) == 16 &&
                 System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(CollectionsMarshal.AsSpan(pending)[4..]) == (1234 << 16 | 5678))
             {
+                // Signal pending delayed responses on this server that the
+                // backend cancelled their statement, then acknowledge with EOF.
+                Interlocked.Increment(ref _cancelGeneration);
                 _options.OnCancel?.Invoke();
                 return;
             }
@@ -177,11 +181,14 @@ public sealed class NzReplayServer : IAsyncDisposable
                 byte[] response = _options.ResponseOverride?.Invoke(sql, queryIndex)
                     ?? _fixture.Segments[Math.Min(nextSegment, _fixture.Segments.Length - 1)];
                 nextSegment++;
+                long cancelGeneration = Volatile.Read(ref _cancelGeneration);
 
                 TimeSpan delay = _options.DelayBeforeResponse?.Invoke(sql, queryIndex) ?? TimeSpan.Zero;
-                if (delay > TimeSpan.Zero)
+                if (delay > TimeSpan.Zero && await WaitOrCancelAsync(delay, cancelGeneration).ConfigureAwait(false))
                 {
-                    await Task.Delay(delay).ConfigureAwait(false);
+                    if (!await WriteCancelledAndContinueAsync(stream, sql, queryIndex).ConfigureAwait(false))
+                        return;
+                    continue;
                 }
 
                 if (response.Length > 0)
@@ -193,8 +200,14 @@ public sealed class NzReplayServer : IAsyncDisposable
                         if (response.Length < 9 || response[^9] != (byte)'Z')
                             throw new InvalidDataException("Expected a final ReadyForQuery frame.");
                         await stream.WriteAsync(tail[..^9]).ConfigureAwait(false);
+                        await stream.FlushAsync().ConfigureAwait(false);
                         tail = tail[^9..];
-                        await Task.Delay(pause).ConfigureAwait(false);
+                        if (await WaitOrCancelAsync(pause, cancelGeneration).ConfigureAwait(false))
+                        {
+                            if (!await WriteCancelledAndContinueAsync(stream, sql, queryIndex).ConfigureAwait(false))
+                                return;
+                            continue;
+                        }
                     }
                     await stream.WriteAsync(tail).ConfigureAwait(false);
                     await stream.FlushAsync().ConfigureAwait(false);
@@ -210,6 +223,36 @@ public sealed class NzReplayServer : IAsyncDisposable
             if (pending.Count > 1_000_000)
                 pending.RemoveRange(0, pending.Count - 64 * 1024);
         }
+    }
+
+    /// <summary>
+    /// Waits for <paramref name="delay"/> or until a cancel request arrives
+    /// after <paramref name="cancelGeneration"/> was captured. A real backend
+    /// answers a cancel request on the original connection with an error and
+    /// ReadyForQuery instead of sending the delayed result.
+    /// </summary>
+    private async Task<bool> WaitOrCancelAsync(TimeSpan delay, long cancelGeneration)
+    {
+        DateTime deadline = DateTime.UtcNow + delay;
+        while (true)
+        {
+            if (Volatile.Read(ref _cancelGeneration) != cancelGeneration)
+                return true;
+            TimeSpan remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                return false;
+            await Task.Delay(remaining < TimeSpan.FromMilliseconds(20) ? remaining : TimeSpan.FromMilliseconds(20))
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> WriteCancelledAndContinueAsync(NetworkStream stream, string sql, int queryIndex)
+    {
+        byte[] abort = BackendTestMessages.ErrorThenReady("Query was cancelled", sqlState: "57014");
+        await stream.WriteAsync(abort).ConfigureAwait(false);
+        await stream.FlushAsync().ConfigureAwait(false);
+        Interlocked.Increment(ref _responsesSent);
+        return _options.CloseAfterResponse?.Invoke(sql, queryIndex) != true;
     }
 
     public async ValueTask DisposeAsync()

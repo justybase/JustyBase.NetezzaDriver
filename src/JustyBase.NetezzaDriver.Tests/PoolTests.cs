@@ -115,6 +115,7 @@ public class PoolTests : IAsyncLifetime
 }
 
 [Trait("Category", "Unit")]
+[Collection("Timing")]
 public class PoolUnitTests
 {
     [Fact]
