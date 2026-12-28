@@ -7,6 +7,33 @@ For transparent per-connection pooling with `Pooling=true`, see the
 `NzConnectionPool`, described below, is the explicit pool with min-size
 maintenance and checkout validation intervals.
 
+## `DbDataSource` (`NzDataSource`)
+
+`NzDataSource` derives from `System.Data.Common.DbDataSource` and creates
+`NzConnection` instances from one connection string. It does not own a
+separate pool: connections use the transparent, process-wide pool shared by
+connection string. `Pooling=true` is added when the connection string has no
+`Pooling` key; an explicit `Pooling=false` is honored. `CreateCommand` and
+`CreateBatch` return objects bound to a new, unopened connection
+(`command.Connection` / `batch.Connection`). The builder constructor
+snapshots the builder, including `LoggerFactory` (the explicit
+`NzConnectionPool` does not propagate the logger factory).
+
+```csharp
+await using var dataSource = new NzDataSource(
+    "Host=host;Database=db;User=user;Password=pass;MaxPoolSize=10");
+
+await using var connection = await dataSource.OpenConnectionAsync();
+```
+
+Disposing the data source only blocks new `CreateConnection`, `CreateCommand`,
+`CreateBatch`, `OpenConnection` and `OpenConnectionAsync` calls; connections
+already handed out keep working, and idle sessions in the shared transparent
+pool are not closed. Call `NzConnection.ClearPool` / `ClearAllPools` when idle
+sessions should be closed. `NzFactory.CreateDataSource(connectionString)`
+(and the registered `DbProviderFactory.CreateDataSource`) returns an
+`NzDataSource`.
+
 ## Transparent pooling and reader lifecycle
 
 Transparent pooling (`Pooling=true`) has no min-size maintenance; it rents and

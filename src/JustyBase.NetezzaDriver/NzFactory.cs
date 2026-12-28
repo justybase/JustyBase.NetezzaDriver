@@ -61,6 +61,10 @@ public sealed class NzFactory : DbProviderFactory
         => new NzConnectionStringBuilder();
 
     /// <inheritdoc/>
+    public override DbDataSource CreateDataSource(string connectionString)
+        => new NzDataSource(connectionString);
+
+    /// <inheritdoc/>
     public override bool CanCreateBatch => true;
 
     /// <inheritdoc/>

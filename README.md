@@ -99,7 +99,7 @@ while (await reader.ReadAsync())
 | Asynchronous ADO.NET | ✅ | `OpenAsync`, `ExecuteReaderAsync`, `ReadAsync`, cancellation tokens |
 | Named parameters | ✅ | `:name` and `@name` |
 | Positional parameters | ✅ | `?` |
-| Connection pooling | ✅ | Transparent (`Pooling=true`) and explicit `NzConnectionPool`; dirty-session rejection, validation, lifetime |
+| Connection pooling | ✅ | Transparent (`Pooling=true`), `NzDataSource : DbDataSource` and explicit `NzConnectionPool`; dirty-session rejection, validation, lifetime |
 | Transactions | ✅ | `Serializable` (actual NPS mode), aborted-state tracking (`25P02`/`40000`/`08007`), no nesting |
 | Column metadata | ✅ | Standard schema plus `ProviderType`, `TypeModifier`, declared type |
 | Catalog introspection | ✅ | Schemas, tables, columns, views, procedures, keys, sizes, sessions |
@@ -173,9 +173,6 @@ for the full option list, including `TcpKeepAlive*` tuning.
 The driver deliberately focuses on the ADO.NET core. It does **not** include:
 
 - an EF Core provider, DI registration helpers or health checks;
-- `DbDataSource` — `NzConnection` pools transparently with `Pooling=true`
-  and explicitly via `NzConnectionPool`, but there is no `DbDataSource`
-  object;
 - server-side prepared statements or a binary Bind protocol — parameters are
   rendered as escaped SQL literals before execution (`Prepare()` validates
   and caches the client-side template only);
@@ -386,6 +383,22 @@ the reader.
 
 ## Connection pooling
 
+For a `DbDataSource`-style entry point use `NzDataSource`. Connections created
+through it use the transparent pool shared by connection string; `Pooling=true`
+is applied when the string does not mention `Pooling`, and an explicit
+`Pooling=false` is honored. Disposing the data source stops new connections
+but does not close sessions in the shared pool (`ClearPool`/`ClearAllPools`
+remain explicit operations).
+
+```csharp
+await using var dataSource = new NzDataSource(
+    "Host=host;Database=db;User=user;Password=pass;MaxPoolSize=10");
+
+await using var connection = await dataSource.OpenConnectionAsync();
+await using var command = connection.CreateCommand("SELECT 1");
+Console.WriteLine(await command.ExecuteScalarAsync());
+```
+
 `NzConnectionPool` provides a thread-safe pool with validation and background
 maintenance.
 
@@ -537,6 +550,7 @@ through the tunnel). Without it, the default is `Host`.
 | `DbBatch` / `DbBatchCommand` | `NzBatch` / `NzBatchCommand` via `connection.CreateBatch()` |
 | `DbDataAdapter` | `NzDataAdapter` |
 | `DbConnectionStringBuilder` | `NzConnectionStringBuilder` |
+| `DbDataSource` | `NzDataSource` |
 | `IsolationLevel` | Always `Serializable` (the level NPS actually runs); `Serializable`, `ReadCommitted` and `Unspecified` requests are accepted, nested transactions throw |
 | `ChangeDatabase` | `SET CATALOG`; rejected during an active transaction |
 
@@ -553,6 +567,10 @@ DbConnection connection = NzFactory.Instance.CreateConnection()!;
 connection.ConnectionString =
     "Host=host;Database=db;User=user;Password=pass";
 connection.Open();
+
+DbDataSource dataSource = NzFactory.Instance.CreateDataSource(
+    "Host=host;Database=db;User=user;Password=pass");
+await using var pooled = await dataSource.OpenConnectionAsync();
 ```
 
 `NzConnectionStringBuilder` derives from `DbConnectionStringBuilder`.
