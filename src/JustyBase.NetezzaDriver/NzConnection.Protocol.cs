@@ -29,10 +29,12 @@ public sealed partial class NzConnection
             _currentExternalSql = ExternalTableSql.Analysis.None;
             ThrowIfProtocolFaulted();
             ThrowIfProtocolReadUnavailable();
-            ReleaseLazyOversize();
-            _lazyRowActive = false;
-            _error = null;
-            _backendException = null;
+            BeginExecution();
+            if (_cancelInProgress)
+            {
+                _cancelGate.Wait();
+                _cancelGate.Release();
+            }
             if (_announcedClientType == ClientTypeId.SqlOdbc && query is not null)
                 query = RemoteSourceRewrite.Rewrite(query) ?? query;
             if (ApplyTransactionGate(query) is { } gatedQuery)
@@ -107,10 +109,12 @@ public sealed partial class NzConnection
             _currentExternalSql = ExternalTableSql.Analysis.None;
             ThrowIfProtocolFaulted();
             ThrowIfProtocolReadUnavailable();
-            ReleaseLazyOversize();
-            _lazyRowActive = false;
-            _error = null;
-            _backendException = null;
+            BeginExecution();
+            if (_cancelInProgress)
+            {
+                await _cancelGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                _cancelGate.Release();
+            }
             if (_announcedClientType == ClientTypeId.SqlOdbc && query is not null)
                 query = RemoteSourceRewrite.Rewrite(query) ?? query;
             if (ApplyTransactionGate(query) is { } gatedQuery)
@@ -283,7 +287,7 @@ public sealed partial class NzConnection
     /// Gets whether external-table transfers are enabled for <see cref="NzBulkCopy"/>.
     /// When false, either because <c>BulkInsert=false</c> or because the
     /// <c>ExternalTableTransfers=false</c> kill switch is set, bulk-copy operations
-    /// use row-by-row INSERT statements.
+    /// use row-by-row INSERT statements for buffered inputs. Streaming inputs require both options.
     /// </summary>
     public bool BulkInsertEnabled => _bulkInsertEnabled && _externalTableTransfers;
 
@@ -432,10 +436,30 @@ public sealed partial class NzConnection
         }
     }
 
-    internal void MarkCommandTimedOut()
+    private void BeginExecution()
     {
-        Volatile.Write(ref _error, "Command timeout");
-        _backendException = null;
+        // Pair the generation change and error reset with the timer callback.
+        // If a previous cancel already passed its generation check, let it
+        // finish on the separate socket before sending the next statement.
+        lock (_operationSync)
+        {
+            Interlocked.Increment(ref _executionId);
+            _error = null;
+            _backendException = null;
+        }
+        ReleaseLazyOversize();
+        _lazyRowActive = false;
+    }
+
+    internal void MarkCommandTimedOut(long executionId)
+    {
+        lock (_operationSync)
+        {
+            if (ExecutionId != executionId)
+                return;
+            Volatile.Write(ref _error, "Command timeout");
+            _backendException = null;
+        }
     }
 
     internal void LogCancelFailure(Exception error)
@@ -643,7 +667,7 @@ public sealed partial class NzConnection
         // drains pass allowCancelRetry: false — the statement must run to
         // its natural end, not be cancelled.
         if (allowCancelRetry)
-            _ = DrainRetryAsync(drainSource.Token);
+            _ = DrainRetryAsync(ExecutionId, drainSource.Token);
         try
         {
             while (true)
@@ -678,18 +702,23 @@ public sealed partial class NzConnection
             _logger?.LogWarning(error, "Malformed response while draining the cancelled command.");
             return false;
         }
+        finally
+        {
+            // Disposing a CTS alone does not stop Task.Delay.
+            drainSource.Cancel();
+        }
     }
 
-    private async Task DrainRetryAsync(CancellationToken drainToken)
+    private async Task DrainRetryAsync(long executionId, CancellationToken drainToken)
     {
         try
         {
             await Task.Delay(ProtocolSyncTimeoutMs / 2, drainToken).ConfigureAwait(false);
-            await CancelQueryAsync(CancellationToken.None).ConfigureAwait(false);
+            await CancelExecutionAsync(executionId, drainToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            // Drain finished (its token was disposed) before the retry fired.
+            // Drain finished or reached its deadline.
         }
         catch (Exception ex)
         {
@@ -935,6 +964,11 @@ public sealed partial class NzConnection
         {
             throw CreateConnectionClosedException(ex);
         }
+        catch (Exception ex) when (ex is EndOfStreamException or SocketException or IOException { InnerException: SocketException })
+        {
+            _protocolFaulted = true;
+            throw;
+        }
     }
 
     private void DrainAnswerDiscardingRows(NzCommand nzCommand)
@@ -992,6 +1026,11 @@ public sealed partial class NzConnection
         {
             throw CreateConnectionClosedException(ex);
         }
+        catch (Exception ex) when (ex is EndOfStreamException or SocketException or IOException { InnerException: SocketException })
+        {
+            _protocolFaulted = true;
+            throw;
+        }
     }
 
     /// <summary>
@@ -1026,6 +1065,11 @@ public sealed partial class NzConnection
         {
             throw CreateConnectionClosedException(ex);
         }
+        catch (Exception ex) when (ex is EndOfStreamException or SocketException or IOException { InnerException: SocketException })
+        {
+            _protocolFaulted = true;
+            throw;
+        }
     }
 
     internal async ValueTask<bool> DoNextStepDiscardingRowsAsync(NzCommand nzCommand, CancellationToken cancellationToken = default)
@@ -1054,6 +1098,11 @@ public sealed partial class NzConnection
         catch (Exception ex) when (IsProtocolTeardownException(ex))
         {
             throw CreateConnectionClosedException(ex);
+        }
+        catch (Exception ex) when (ex is EndOfStreamException or SocketException or IOException { InnerException: SocketException })
+        {
+            _protocolFaulted = true;
+            throw;
         }
     }
 
@@ -1090,7 +1139,7 @@ public sealed partial class NzConnection
         return _readBuffer.ReadInt16BigEndian();
     }
 
-    private long ProtocolReadOffset => _readBuffer?.ConsumedBytes ?? -1;
+    internal long ProtocolReadOffset => _readBuffer?.ConsumedBytes ?? -1;
 
     private string ProtocolResponseType => (uint)_lastResponse <= byte.MaxValue
         ? $"{(char)_lastResponse} (0x{_lastResponse:X2})"
@@ -1326,7 +1375,7 @@ public sealed partial class NzConnection
         if (_protocolFaulted)
         {
             throw new NetezzaException(
-                "The connection encountered an invalid backend protocol length and cannot be reused; reconnect is required.");
+                "The connection encountered a backend protocol error and cannot be reused; reconnect is required.");
         }
     }
 

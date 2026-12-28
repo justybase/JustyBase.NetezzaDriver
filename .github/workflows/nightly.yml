@@ -121,11 +121,14 @@ jobs:
           if-no-files-found: warn
 
   perf-replay:
-    # Baseline capture only: shared GitHub runners are too noisy for a hard
+    # Advisory only: shared GitHub runners are too noisy for a hard
     # perf gate (see PERFORMANCE.md methodology). The deterministic
     # allocation regression gate lives in the Unit suite
     # (NzReplayTests.Replay_DimDateSyncRead_AllocationsStayWithinBudget).
-    name: Perf replay baseline
+    name: Replay performance trends
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 45
     continue-on-error: true
@@ -139,11 +142,33 @@ jobs:
             10.0.x
             11.0.x
 
-      - name: Run ReplayReaderBench (Sync_GetValue family)
+      - name: Download previous measurements from this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run list --workflow nightly.yml --branch "$GITHUB_REF_NAME" --status success \
+            --limit 5 --json databaseId --jq '.[].databaseId' |
+          while read -r run; do
+            gh run download "$run" -n replay-metrics -D "history/$run" ||
+              echo "No metrics available for run $run"
+          done
+
+      - name: Measure reader and pool on loopback
         run: >
           dotnet run -c Release -f net10.0
           --project ./src/JustyBase.NetezzaDriver.Benchmarks
-          -- --filter "*ReplayReaderBench.Sync_GetValue*"
+          -- --filter "*ReplayReaderBench.Sync_GetValue(*" "*ReplayReaderBench.Async_GetValue*"
+          "*ReplayReaderBench.Sync_FirstRow*" "*PoolRentBench.Rent_Return_NoToken*"
+          --exporters json
+
+      - name: Compare medians on matching hosts
+        run: python3 eng/replay-trends.py BenchmarkDotNet.Artifacts/results history >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: replay-metrics
+          path: BenchmarkDotNet.Artifacts/replay-metrics.json
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         if: always()

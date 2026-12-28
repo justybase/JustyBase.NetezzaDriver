@@ -11,6 +11,110 @@ namespace JustyBase.NetezzaDriver.Tests;
 [Trait("Category", "Unit")]
 public sealed class NzReplayTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reopen_InvalidatesPreviousReaderAndDeadline(bool lazy)
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        await using var server = StartServer(fixture);
+        using var connection = OpenConnection(server.Port);
+        connection.UseLazyColumnDecoding = lazy;
+        using var command = connection.CreateCommand(fixture.Query);
+        command.CommandTimeout = 1;
+        using var old = command.ExecuteReader();
+        long staleExecution = connection.ExecutionId;
+        Assert.True(old.Read());
+        connection.Close();
+        connection.Open();
+        using var next = connection.CreateCommand(fixture.Query);
+        await using var reader = await next.ExecuteReaderAsync();
+        connection.MarkCommandTimedOut(staleExecution);
+        Assert.True(old.IsClosed);
+        Assert.False(old.Read());
+        Assert.False(await old.ReadAsync());
+        Assert.False(old.NextResult());
+        Assert.False(await old.NextResultAsync());
+        Assert.Throws<InvalidOperationException>(() => old.GetValue(0));
+        Assert.Throws<InvalidOperationException>(() => old.GetInt32(0));
+        await Task.Delay(1200);
+        Assert.True(await reader.ReadAsync());
+        var values = new object[reader.FieldCount + 1];
+        Assert.Equal(reader.FieldCount, reader.GetValues(values));
+        Assert.Null(values[^1]);
+        for (int i = 0; i < reader.FieldCount; i++)
+            Assert.Equal(reader.GetValue(i), values[i]);
+        Assert.Equal(1, reader.GetValues(new object[1]));
+        int count = 1;
+        while (await reader.ReadAsync())
+            count++;
+        Assert.Equal(fixture.ExpectedRows, count);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CloseConnection_ClosesOnlyOriginalSession(bool useAsync, bool consume)
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        await using var server = StartServer(fixture);
+        using var connection = OpenConnection(server.Port);
+        using var command = connection.CreateCommand(fixture.Query);
+        const CommandBehavior behavior = CommandBehavior.CloseConnection | CommandBehavior.SingleRow;
+        var reader = useAsync ? await command.ExecuteReaderAsync(behavior) : command.ExecuteReader(behavior);
+        Assert.True(useAsync ? await reader.ReadAsync() : reader.Read());
+        if (consume)
+            Assert.False(useAsync ? await reader.ReadAsync() : reader.Read());
+
+        if (useAsync)
+            await reader.CloseAsync();
+        else
+            reader.Close();
+        Assert.Equal(ConnectionState.Closed, connection.State);
+
+        connection.Open();
+        await reader.DisposeAsync();
+        Assert.Equal(ConnectionState.Open, connection.State);
+    }
+
+    [Fact]
+    public async Task StaleReader_CannotReleaseNextReadersOperation()
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        await using var server = StartServer(fixture);
+        using var connection = OpenConnection(server.Port);
+        using var command = connection.CreateCommand(fixture.Query);
+        using var first = command.ExecuteReader();
+        first.Close();
+        await using var current = await command.ExecuteReaderAsync();
+        await first.DisposeAsync();
+        using var other = connection.CreateCommand("SELECT 1");
+        Assert.Throws<InvalidOperationException>(() => other.ExecuteNonQuery());
+        Assert.True(await current.ReadAsync());
+        await current.CloseAsync();
+        using var next = other.ExecuteReader();
+        Assert.True(next.Read());
+    }
+
+    [Fact]
+    public async Task CloseConnection_DoesNotDrainOrCloseReopenedSession()
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        await using var server = StartServer(fixture);
+        using var connection = OpenConnection(server.Port);
+        using var command = connection.CreateCommand(fixture.Query);
+        using var oldReader = command.ExecuteReader(CommandBehavior.CloseConnection);
+        connection.Close();
+        connection.Open();
+        using var other = connection.CreateCommand(fixture.Query);
+        using var current = other.ExecuteReader();
+        oldReader.Close();
+        Assert.Equal(ConnectionState.Open, connection.State);
+        Assert.True(current.Read());
+    }
+
     [Fact]
     public async Task Replay_DimDate_ReadsExpectedRowsAndColumns()
     {

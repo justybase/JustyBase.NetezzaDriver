@@ -8,6 +8,117 @@ namespace JustyBase.NetezzaDriver.Tests;
 [Trait("Category", "Unit")]
 public sealed class BulkInsertDataTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Streaming_EnforcesUtf8LimitAndHandlesSignedExtremes(bool oversized)
+    {
+        async IAsyncEnumerable<object?[]> Rows()
+        {
+            await Task.Yield();
+            string value = new(oversized ? '中' : 'x', 16000);
+            yield return [long.MinValue, int.MinValue, value, value];
+        }
+
+        using var lifetime = new CancellationTokenSource();
+        await using var source = Rows().GetAsyncEnumerator(lifetime.Token);
+        Assert.True(await source.MoveNextAsync());
+        var data = BulkInsertData.CreateStreaming([20, 11, 16000, 16000], source, lifetime, null);
+        using var stream = new MemoryStream();
+        if (oversized)
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => data.WriteRowsAsync(stream, 4096));
+            Assert.Equal(0, stream.Length);
+        }
+        else
+        {
+            await data.WriteRowsAsync(stream, 4096);
+            Assert.StartsWith("-9223372036854775808\t-2147483648\t", ReadDataPayload(stream.ToArray()), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Streaming_RequiresWidthsAndHonorsDisabledTransfersBeforeEnumeration()
+    {
+        static async IAsyncEnumerable<object?[]> Empty()
+        {
+            await Task.Yield();
+            yield break;
+        }
+
+        await using var server = TestSupport.NzReplayServer.Start(TestSupport.NzReplayFixture.LoadShipped("dimdate.nzreplay.gz"));
+        foreach (bool enabled in new[] { false, true })
+        {
+            using var connection = new NzConnection($"Host=127.0.0.1;Port={server.Port};Database=JUST_DATA;User=replay;Password=replay;ExternalTableTransfers={enabled}");
+            await connection.OpenAsync();
+            var bulk = connection.CreateBulkCopy();
+            bulk.DestinationTableName = "TARGET";
+            int queries = server.Queries.Count;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => bulk.WriteToServerAsync(Empty()));
+            bulk.StreamingColumnWidths.Add(10);
+            if (enabled)
+            {
+                Assert.Equal(0, await bulk.WriteToServerAsync(Empty()));
+                bulk.StreamingColumnWidths.Add(0);
+                await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => bulk.WriteToServerAsync(Empty()));
+            }
+            else
+                await Assert.ThrowsAsync<InvalidOperationException>(() => bulk.WriteToServerAsync(Empty()));
+            Assert.Equal(queries, server.Queries.Count);
+        }
+    }
+
+    [Fact]
+    public async Task Streaming_EncodesOnceAcrossTinyBlocks()
+    {
+        static async IAsyncEnumerable<object?[]> Rows()
+        {
+            yield return [1, "test\t\\\n😀"];
+            await Task.Yield();
+            yield return [2, null];
+        }
+
+        using var lifetime = new CancellationTokenSource();
+        await using var source = Rows().GetAsyncEnumerator(lifetime.Token);
+        Assert.True(await source.MoveNextAsync());
+        var data = BulkInsertData.CreateStreaming([3, 10], source, lifetime, null);
+        using var stream = new MemoryStream();
+        await data.WriteRowsAsync(stream, 3);
+        Assert.Equal(2, data.RowCount);
+        var frames = ReadFrames(stream.ToArray());
+        Assert.All(frames.DataLengths, n => Assert.InRange(n, 1, 3));
+        Assert.Equal("1\ttest\\\t\\\\\\\n😀\n2\t\\N\n", Encoding.UTF8.GetString(frames.Payload));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => data.WriteRowsAsync(stream, 3));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Streaming_FailureAfterDataNeverSendsDone(bool cancel)
+    {
+        using var stop = new CancellationTokenSource();
+        async IAsyncEnumerable<object?[]> Rows()
+        {
+            yield return ["abc"];
+            await Task.Yield();
+            if (cancel)
+                stop.Cancel();
+            yield return ["too wide"];
+        }
+        using var lifetime = new CancellationTokenSource();
+        await using var source = Rows().GetAsyncEnumerator(lifetime.Token);
+        Assert.True(await source.MoveNextAsync());
+        var data = BulkInsertData.CreateStreaming([3], source, lifetime, null);
+        using var stream = new MemoryStream();
+        var error = await Record.ExceptionAsync(() => data.WriteRowsAsync(stream, 4, stop.Token));
+        if (cancel)
+            Assert.IsAssignableFrom<OperationCanceledException>(error);
+        else
+            Assert.IsType<ArgumentException>(error);
+        Assert.Equal(12, stream.Length);
+        Assert.Equal(Core.EXTAB_SOCK_DATA, BinaryPrimitives.ReadInt32BigEndian(stream.ToArray()));
+    }
+
     [Fact]
     public void RendersNullsEscapesUnicodeAndSupportedValues()
     {

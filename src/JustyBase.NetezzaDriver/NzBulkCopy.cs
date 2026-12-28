@@ -34,6 +34,45 @@ public sealed class NzBulkCopy
     /// </summary>
     public IList<string> ColumnNames => _columnNames;
 
+    /// <summary>Maximum formatted UTF-16 lengths for the streaming overload,
+    /// one per source column, in destination order (1 to 16000).</summary>
+    public IList<int> StreamingColumnWidths { get; } = new List<int>();
+
+    /// <summary>Optional cumulative count of complete rows sent to the server.
+    /// A progress notification does not imply a commit.</summary>
+    public IProgress<int>? StreamingProgress { get; set; }
+
+    /// <summary>
+    /// Streams a single external-table INSERT using the declared column widths.
+    /// An error during transfer closes the connection. No rows are retried.
+    /// </summary>
+    public async Task<int> WriteToServerAsync(
+        IAsyncEnumerable<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateConnectionAndDestination();
+        if (!_connection.BulkInsertEnabled)
+            throw new InvalidOperationException("Streaming requires BulkInsert and ExternalTableTransfers.");
+        int[] widths = StreamingColumnWidths.ToArray();
+        if (widths.Length == 0 || (_columnNames.Count != 0 && _columnNames.Count != widths.Length))
+            throw new InvalidOperationException("Set StreamingColumnWidths for each source column.");
+        string target = BuildInsertTarget(widths.Length);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await using var source = rows.GetAsyncEnumerator(lifetime.Token);
+        var data = BulkInsertData.CreateStreaming(widths, source, lifetime, StreamingProgress);
+        if (!await source.MoveNextAsync().ConfigureAwait(false))
+            return 0;
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var command = (NzCommand)_connection.CreateCommand();
+        int affected = await command.ExecuteBulkCopyAsync(BuildBulkInsertSql(target, data), data, cancellationToken)
+            .ConfigureAwait(false);
+        if (data.RowCount == 0)
+            throw new NetezzaException("Server completed the statement without requesting the bulk data.");
+        return affected >= 0 ? affected : data.RowCount;
+    }
+
     /// <summary>
     /// Writes a collection of positional rows and returns the number of rows
     /// inserted. Each row must contain the same number of values.

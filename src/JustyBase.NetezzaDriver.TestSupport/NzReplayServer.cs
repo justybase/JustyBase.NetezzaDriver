@@ -19,6 +19,12 @@ public sealed class NzReplayOptions
     /// <summary>Returns how long the server should wait before answering a query.</summary>
     public Func<string, int, TimeSpan>? DelayBeforeResponse { get; init; }
 
+    /// <summary>Optionally delay the final ReadyForQuery frame after sending all rows.</summary>
+    public Func<string, int, TimeSpan>? DelayBeforeReady { get; init; }
+
+    /// <summary>Observes each complete cancellation request.</summary>
+    public Action? OnCancel { get; init; }
+
     /// <summary>Observes every query before its response is produced.</summary>
     public Action<string, int>? OnQuery { get; init; }
 
@@ -144,6 +150,16 @@ public sealed class NzReplayServer : IAsyncDisposable
             for (int i = 0; i < read; i++)
                 pending.Add(readBuffer[i]);
 
+            // A cancel request uses a dedicated connection. Acknowledge the
+            // complete 16-byte request with EOF, even if it arrived in chunks.
+            if (nextSegment == 1 && pending.Count == 16 &&
+                System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(CollectionsMarshal.AsSpan(pending)) == 16 &&
+                System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(CollectionsMarshal.AsSpan(pending)[4..]) == (1234 << 16 | 5678))
+            {
+                _options.OnCancel?.Invoke();
+                return;
+            }
+
             int packetStart;
             while ((packetStart = ClientQueryPacket.Find(pending, out int packetEnd)) >= 0)
             {
@@ -170,7 +186,17 @@ public sealed class NzReplayServer : IAsyncDisposable
 
                 if (response.Length > 0)
                 {
-                    await stream.WriteAsync(response).ConfigureAwait(false);
+                    TimeSpan pause = _options.DelayBeforeReady?.Invoke(sql, queryIndex) ?? TimeSpan.Zero;
+                    ReadOnlyMemory<byte> tail = response;
+                    if (pause > TimeSpan.Zero)
+                    {
+                        if (response.Length < 9 || response[^9] != (byte)'Z')
+                            throw new InvalidDataException("Expected a final ReadyForQuery frame.");
+                        await stream.WriteAsync(tail[..^9]).ConfigureAwait(false);
+                        tail = tail[^9..];
+                        await Task.Delay(pause).ConfigureAwait(false);
+                    }
+                    await stream.WriteAsync(tail).ConfigureAwait(false);
                     await stream.FlushAsync().ConfigureAwait(false);
                 }
                 Interlocked.Increment(ref _responsesSent);

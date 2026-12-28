@@ -25,7 +25,7 @@ public sealed partial class NzConnection
     private bool _txAborted;
     private bool _commitIgnoredNotice;
     private bool _sessionDirty;
-    private bool _cancelInProgress;
+    private volatile bool _cancelInProgress;
     private bool _answerComplete = true;
     private string? _sessionDatabase;
 

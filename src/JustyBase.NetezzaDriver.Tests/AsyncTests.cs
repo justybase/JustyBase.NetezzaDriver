@@ -17,6 +17,66 @@ public class AsyncTests
     """;
 
     [Fact]
+    public async Task CloseConnection_ReturnsLiveSessionToWaitingBorrower()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        string cs = new NzConnectionStringBuilder
+        {
+            Host = Config.Host,
+            Port = Config.Port,
+            Database = Config.DbName,
+            UserName = Config.UserName,
+            Password = Config.Password,
+            Pooling = true,
+            MaxPoolSize = 1,
+            PoolTimeout = 5,
+        }.ConnectionString;
+        await using var first = new NzConnection(cs);
+        await using var second = new NzConnection(cs);
+        await first.OpenAsync(ct);
+        int pid = first.Pid;
+        await using var command = first.CreateCommand("SELECT 1 UNION ALL SELECT 2");
+        await using var reader = await command.ExecuteReaderAsync(CommandBehavior.CloseConnection, ct);
+        Assert.True(await reader.ReadAsync(ct));
+        Task waiting = second.OpenAsync(ct);
+        Assert.False(waiting.IsCompleted);
+        await reader.DisposeAsync();
+        await waiting;
+        Assert.Equal(ConnectionState.Closed, first.State);
+        Assert.Equal(ConnectionState.Open, second.State);
+        Assert.Equal(pid, second.Pid);
+        await using var followUp = second.CreateCommand("SELECT 42");
+        Assert.Equal(42, await followUp.ExecuteScalarAsync(ct));
+        await second.CloseAsync();
+        NzConnection.ClearPool(second);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloseConnection_ReopensAndExecutesNextQuery(bool useAsync)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var connection = new NzConnection(Config.UserName, Config.Password, Config.Host, Config.DbName, Config.Port);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand("SELECT 1 UNION ALL SELECT 2");
+        if (useAsync)
+        {
+            await using var reader = await command.ExecuteReaderAsync(CommandBehavior.CloseConnection, ct);
+            Assert.True(await reader.ReadAsync(ct));
+        }
+        else
+        {
+            using var reader = command.ExecuteReader(CommandBehavior.CloseConnection);
+            Assert.True(reader.Read());
+        }
+        Assert.Equal(ConnectionState.Closed, connection.State);
+        await connection.OpenAsync(ct);
+        command.CommandText = "SELECT 42";
+        Assert.Equal(42, await command.ExecuteScalarAsync(ct));
+    }
+
+    [Fact]
     public async Task OpenAsync_ShouldConnect()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -236,13 +296,10 @@ public class AsyncTests
         await connection.OpenAsync(ct);
         connection.AutoCommit = false;
         await using var command = connection.CreateCommand();
-        string tableName = $"T_ASYNC_TX_{Guid.NewGuid():N}"[..20];
+        string tableName = $"T_ASYNC_TX_{Guid.NewGuid():N}";
 
         try
         {
-            command.CommandText = $"DROP TABLE {tableName} IF EXISTS";
-            await command.ExecuteNonQueryAsync(ct);
-
             command.CommandText = $"CREATE TABLE {tableName}(c1 INT)";
             await command.ExecuteNonQueryAsync(ct);
             command.CommandText = $"INSERT INTO {tableName} VALUES (1)";
@@ -261,15 +318,12 @@ public class AsyncTests
         }
         finally
         {
-            try
-            {
-                command.CommandText = $"DROP TABLE {tableName} IF EXISTS";
-                await command.ExecuteNonQueryAsync(ct);
-            }
-            catch (Exception)
-            {
-            }
+            // The verification SELECT starts another transaction. End it
+            // before cleanup so disconnect cannot roll back the DROP.
+            await connection.RollbackAsync(CancellationToken.None);
             connection.AutoCommit = true;
+            command.CommandText = $"DROP TABLE {tableName} IF EXISTS";
+            await command.ExecuteNonQueryAsync(CancellationToken.None);
         }
     }
 }

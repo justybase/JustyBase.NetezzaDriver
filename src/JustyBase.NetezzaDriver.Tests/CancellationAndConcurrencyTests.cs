@@ -75,6 +75,90 @@ public sealed class CancellationAndConcurrencyTests
     }
 
     [Fact]
+    public async Task ErrorAfterRows_CloseDoesNotWaitForAnotherReady()
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        byte[] response = [.. fixture.Segments[^1][..^9], .. BackendTestMessages.ErrorThenReady("late error")];
+        await using var server = NzReplayServer.Start(fixture, new NzReplayOptions
+        {
+            ResponseOverride = (sql, _) => sql == fixture.Query ? response : null,
+        });
+        using var connection = OpenConnection(server.Port);
+        using var command = connection.CreateCommand(fixture.Query);
+        var reader = await command.ExecuteReaderAsync();
+        var error = await Assert.ThrowsAsync<NetezzaException>(async () =>
+        {
+            while (await reader.ReadAsync()) { }
+        });
+        Assert.Contains("late error", error.Message, StringComparison.Ordinal);
+        Assert.True(connection.AnswerComplete);
+        await reader.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+        using var next = connection.CreateCommand("SELECT 1");
+        await using var result = await next.ExecuteReaderAsync();
+        Assert.True(await result.ReadAsync());
+    }
+
+    [Fact]
+    public async Task CancelRetry_CannotCancelFollowingExecution()
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        int cancels = 0;
+        await using var server = NzReplayServer.Start(fixture, new NzReplayOptions
+        {
+            DelayBeforeResponse = (sql, _) => sql == fixture.Query ? TimeSpan.FromMilliseconds(400) : TimeSpan.Zero,
+            OnCancel = () => Interlocked.Increment(ref cancels),
+        });
+        using var connection = OpenConnection(server.Port);
+        using var command = connection.CreateCommand(fixture.Query);
+        using var stop = new CancellationTokenSource(100);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command.ExecuteReaderAsync(stop.Token));
+        Assert.Equal(1, Volatile.Read(ref cancels));
+        using var next = connection.CreateCommand("SELECT 1");
+        await using var reader = await next.ExecuteReaderAsync();
+        await Task.Delay(1200);
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(1, Volatile.Read(ref cancels));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CancelAfterRows_DrainsReadyOnceAndAllowsReuse(bool timeout)
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        Assert.Equal((byte)'Z', fixture.Segments[^1][^9]);
+        await using var server = NzReplayServer.Start(fixture, new NzReplayOptions
+        {
+            DelayBeforeReady = (sql, _) => sql == fixture.Query
+                ? TimeSpan.FromMilliseconds(timeout ? 1500 : 600)
+                : TimeSpan.Zero,
+        });
+        using var connection = OpenConnection(server.Port);
+        using var command = connection.CreateCommand(fixture.Query);
+        if (timeout)
+            command.CommandTimeout = 1;
+        await using var reader = await command.ExecuteReaderAsync();
+        for (int i = 0; i < fixture.ExpectedRows; i++)
+            Assert.True(await reader.ReadAsync());
+        using var cancellation = new CancellationTokenSource();
+        if (!timeout)
+            cancellation.CancelAfter(100);
+        var read = reader.ReadAsync(cancellation.Token);
+        if (timeout)
+        {
+            var error = await Assert.ThrowsAsync<NetezzaException>(() => read);
+            Assert.Contains("timeout", error.Message, StringComparison.OrdinalIgnoreCase);
+        }
+        else
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read);
+        Assert.True(reader.IsClosed);
+        await reader.CloseAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        using var followUp = connection.CreateCommand("SELECT 1");
+        await using var result = await followUp.ExecuteReaderAsync();
+        Assert.True(await result.ReadAsync());
+    }
+
+    [Fact]
     public async Task CallerCancellation_DrainsResponse_AndConnectionRemainsUsable()
     {
         var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");

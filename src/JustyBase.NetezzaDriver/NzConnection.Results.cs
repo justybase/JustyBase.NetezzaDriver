@@ -457,24 +457,14 @@ public sealed partial class NzConnection
 
         bool logDebug = _logger?.IsEnabled(LogLevel.Debug) == true;
 
-        int fieldLf = 0;
-        int curField = 0;
-
-        while (fieldLf < numFields && curField < numFields)
+        for (int curField = 0; curField < numFields; curField++)
         {
-            ref RowValue rowValue = ref _row[fieldLf];
-            rowValue.ResetForReuse(); // Drop references retained by the previous row before reusing this slot.
-
-            //var standardImplementation = bitmap[tupdesc.FieldPhysField[fieldLf]] == 1;
-            //Debug.Assert(standardImplementation == res);
-
-            // a bitmap with value of 1 denotes null column
-            if (ColumnIsNull(data, fieldLf))
+            ref RowValue rowValue = ref _row[curField];
+            rowValue.ResetForReuse();
+            if (ColumnIsNull(data, curField))
             {
                 rowValue.typeCode = TypeCodeEx.Empty;
                 if (logDebug) _logger?.LogDebug("field={Field}, value= NULL", curField + 1);
-                curField += 1;
-                fieldLf += 1;
                 continue;
             }
 
@@ -688,9 +678,6 @@ public sealed partial class NzConnection
                         break;
                     }
             }
-
-            curField += 1;
-            fieldLf += 1;
         }
 
         nzCommand.AddRow(_row);

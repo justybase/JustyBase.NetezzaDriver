@@ -10,6 +10,31 @@ offline against recorded fixtures.
 > runs produced by the same harness and configuration; do not compare separate
 > BDN invocations to judge a driver change.
 
+## Live verification profile
+
+Set `NZ_DEV_HOST`, `NZ_DEV_DATABASE`, `NZ_DEV_USER`, `NZ_DEV_PASSWORD`
+and optionally `NZ_DEV_PORT`. Run from the repository root.
+
+```powershell
+dotnet run -c Release -f net10.0 --project src/JustyBase.NetezzaDriver.Benchmarks -- --live-profile --odbc
+dotnet run -c Release -f net10.0 --project src/JustyBase.NetezzaDriver.Benchmarks -- --live-profile --stress
+```
+
+The first command streams a million rows into a session-local temporary
+table and checks count, unique IDs and sum. Pass `--read-only` to skip this.
+The scan uses JUST_DATA..FACTPRODUCTINVENTORY and JUST_DATA.PERF.EVENTS_400K.
+It runs 1,000 scalar calls and three measured scans per query after warm-up.
+The million-row scan uses UNION ALL to repeat the smaller fact table.
+Optional `--odbc` uses the installed NetezzaSQL driver. Allocation counts
+cover managed memory only. Wire bytes are available only for NzConnection.
+
+The separate stress profile runs 10, 50 and 100 borrowers for one minute
+each on five pooled connections. It measures OpenAsync including validation,
+reports managed heap changes after GC, then attempts 100 cancellations and
+checks the same session with SELECT 42 after each. Run on a development
+appliance during a suitable load window. Avoid competing workloads while
+comparing drivers. Use `--cancel-only` to run the cancellation checks alone.
+
 ## DbDataReader benchmarks
 
 Recorded 2026-07-10 (driver 1.7.0) against a live Netezza appliance on Windows

@@ -1441,3 +1441,48 @@ Polish culture and threw `FormatException` for `"0.0000000000"`.
 invariant text values. Unit tests cover all three and the live test passes.
 
 ## STOP - DO NOT TOUCH WITHOUT PROFILING.
+
+## Nightly replay trends
+
+The nightly run measures synchronous and asynchronous GetValue scans, time
+to the first row (excluding disposal), and a tokenless pool rent/return.
+Throughput uses the uncompressed query response in decimal MB. Allocation
+per row uses BenchmarkDotNet's managed bytes per operation.
+
+The job compares each run's median duration and allocation per operation
+with the median of up to five prior successful nightly runs on the same
+branch. Comparisons require matching CPU, core count, OS, architecture,
+runtime and BenchmarkDotNet version. A change above 5% is advisory because
+the runners are shared. The first matching run establishes a baseline.
+
+To reproduce the job locally, run the benchmark command from the nightly
+workflow, then run `python eng/replay-trends.py BenchmarkDotNet.Artifacts/results history`.
+Each previous run goes in a separate `history/<run>/replay-metrics.json`
+file. An empty history is supported.
+
+## Live development appliance, 2026-12-27
+
+Windows x64, .NET 10 Release. The [live profile](src/JustyBase.NetezzaDriver.Benchmarks/README.md#live-verification-profile)
+ran the managed driver first, then NetezzaSQL through System.Data.Odbc.
+The table gives median rows per second from three synchronous scans after
+one warm-up. Elapsed time includes server work and waiting for the first row.
+The million-row scan repeats the fact source using UNION ALL. These timings
+depend on server load, caching and run order.
+
+| Scan | Rows | Managed | ODBC |
+|---|---:|---:|---:|
+| Two typed integer columns | 200,000 | 1,355,122 | 1,021,056 |
+| Fact table, GetValue | 1,000,000 | 763,866 | 291,782 |
+| Events, GetValue | 400,000 | 1,114,407 | 188,138 |
+
+Across 1,000 SELECT 1 calls on an open connection, managed P50/P95/P99
+were 0.450/0.683/1.542 ms. ODBC measured 0.393/0.568/0.741 ms.
+
+A single streaming INSERT into a temporary table reached 88,796 rows/s
+for one million integer and text pairs. A subsequent query verified count,
+distinct IDs and their sum. Allocation across the process during import
+was 113.1 bytes per row, including the source iterator.
+
+In a separate stress run, five pooled sessions served 146,224 checkouts
+across three one-minute intervals with 10, 50 and 100 clients. This was
+a short contention test. It cannot establish long-term memory stability.

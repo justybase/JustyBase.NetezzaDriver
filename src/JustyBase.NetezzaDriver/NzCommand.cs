@@ -8,7 +8,7 @@ using System.Runtime.CompilerServices;
 namespace JustyBase.NetezzaDriver;
 
 /// <summary>ADO.NET command bound to an <see cref="NzConnection"/>. Executes SQL text with named or positional parameters rendered as escaped literals.</summary>
-public sealed class NzCommand : DbCommand
+public sealed partial class NzCommand : DbCommand
 {
     internal PreparedStatement? NewPreparedStatement { get; set; }
 
@@ -111,11 +111,6 @@ public sealed class NzCommand : DbCommand
 
     private NzConnection _connection;
 
-    private OperationLease? _readerLease;
-
-    internal void ReleaseReaderLease()
-        => Interlocked.Exchange(ref _readerLease, null)?.Dispose();
-
     private static string DescribeOperation(string operation)
     {
         var text = operation.Replace('\r', ' ').Replace('\n', ' ').Trim();
@@ -167,8 +162,7 @@ public sealed class NzCommand : DbCommand
     private NzParameterHelper.SqlTemplatePlan? _cachedParamPlan;
 
     /// <summary>
-    /// Behavior requested by the last ExecuteReader call. Used to honor
-    /// <see cref="CommandBehavior.SingleRow"/> without changing the public API.
+    /// Behavior requested by the current ExecuteReader call.
     /// </summary>
     internal CommandBehavior RequestedBehavior { get; private set; } = CommandBehavior.Default;
 
@@ -252,110 +246,6 @@ public sealed class NzCommand : DbCommand
         _cachedParamSql = operation;
         _cachedParamPlan = plan0;
         return operation;
-    }
-
-    private NzCommand Execute(string operation)
-        => Execute(operation, null);
-
-    private NzCommand Execute(string operation, BulkInsertData? bulkData)
-    {
-        if (_connection is null)
-        {
-            throw new InvalidOperationException("The command is not associated with a connection.");
-        }
-
-        ValidateTransaction();
-        using var lease = _connection.BeginOperation(DescribeOperation(operation));
-        try
-        {
-            Clear();
-            var resolvedSql = ResolveCommandText(operation);
-            if (!_connection.InTransaction && !_connection.AutoCommit)
-            {
-                _connection.Execute(this, "begin");
-                _connection.InTransaction = true;
-            }
-            if (bulkData is null)
-                _connection.Execute(this, resolvedSql);
-            else
-                _connection.ExecuteBulkCopy(this, resolvedSql, bulkData);
-            _connection.SetState(ConnectionState.Open);
-        }
-        catch (AttributeException ex)
-        {
-            if (_connection is null)
-            {
-                throw new InterfaceException("Command closed", ex);
-            }
-            else if (_connection.IsBaseStreamNull)
-            {
-                throw new InterfaceException("Connection closed in Command Execute", ex);
-            }
-
-            throw;
-        }
-        return this;
-    }
-
-    internal int ExecuteBulkCopy(string operation, BulkInsertData data)
-    {
-        Execute(operation, data);
-        return _recordsAffected;
-    }
-
-    private async Task<NzCommand> ExecuteAsync(string operation, CancellationToken cancellationToken = default)
-        => await ExecuteAsync(operation, null, cancellationToken).ConfigureAwait(false);
-
-    private async Task<NzCommand> ExecuteAsync(
-        string operation,
-        BulkInsertData? bulkData,
-        CancellationToken cancellationToken = default)
-    {
-        if (_connection is null)
-        {
-            throw new InvalidOperationException("The command is not associated with a connection.");
-        }
-
-        ValidateTransaction();
-        using var lease = _connection.BeginOperation(DescribeOperation(operation));
-        try
-        {
-            Clear();
-            var resolvedSql = ResolveCommandText(operation);
-            if (!_connection.InTransaction && !_connection.AutoCommit)
-            {
-                await _connection.ExecuteAsync(this, "begin", cancellationToken).ConfigureAwait(false);
-                _connection.InTransaction = true;
-            }
-            if (bulkData is null)
-                await _connection.ExecuteAsync(this, resolvedSql, cancellationToken).ConfigureAwait(false);
-            else
-                await _connection.ExecuteBulkCopyAsync(this, resolvedSql, bulkData, cancellationToken).ConfigureAwait(false);
-            _connection.SetState(ConnectionState.Open);
-        }
-        catch (AttributeException ex)
-        {
-            if (_connection is null)
-            {
-                throw new InterfaceException("Command closed", ex);
-            }
-            else if (_connection.IsBaseStreamNull)
-            {
-                throw new InterfaceException("Connection closed in Command Execute", ex);
-            }
-
-            throw;
-        }
-        return this;
-    }
-
-    internal async Task<int> ExecuteBulkCopyAsync(
-        string operation,
-        BulkInsertData data,
-        CancellationToken cancellationToken = default)
-    {
-        await ExecuteAsync(operation, data, cancellationToken).ConfigureAwait(false);
-        return _recordsAffected;
     }
 
     private NzDataReader? _prevReader;
@@ -482,101 +372,6 @@ public sealed class NzCommand : DbCommand
     {
         return new NzParameter();
     }
-    /// <inheritdoc/>
-    protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior)
-    {
-        if (_connection is null)
-        {
-            throw new InvalidOperationException("The command is not associated with a connection.");
-        }
-
-        RequestedBehavior = behavior;
-        ValidateTransaction();
-        Clear();
-
-        OperationLease? lease = null;
-        try
-        {
-            var resolvedSql = ResolveCommandText(CommandText);
-            lease = _connection.BeginOperation(DescribeOperation(CommandText));
-            if (!_connection.InTransaction && !_connection.AutoCommit)
-            {
-                _connection.Execute(this, "begin");
-                _connection.InTransaction = true;
-            }
-            _prevReader = _connection.ExecuteReader(this, resolvedSql);
-            _readerLease = lease;
-            lease = null;
-            if (!_prevReader.ShouldContinue)
-            {
-                ReleaseReaderLease();
-            }
-            _connection.SetState(ConnectionState.Open);
-            return _prevReader;
-        }
-        catch (Exception ex)
-        {
-            lease?.Dispose();
-            if (Connection is null)
-            {
-                throw new InterfaceException("Command closed", ex);
-            }
-            else if (_connection.IsBaseStreamNull)
-            {
-                throw new InterfaceException("Connection closed in Command Execute", ex);
-            }
-            throw;
-        }
-    }
-
-    /// <inheritdoc/>
-    protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_connection is null)
-        {
-            throw new InvalidOperationException("The command is not associated with a connection.");
-        }
-
-        RequestedBehavior = behavior;
-        ValidateTransaction();
-        Clear();
-
-        OperationLease? lease = null;
-        try
-        {
-            var resolvedSql = ResolveCommandText(CommandText);
-            lease = _connection.BeginOperation(DescribeOperation(CommandText));
-            if (!_connection.InTransaction && !_connection.AutoCommit)
-            {
-                await _connection.ExecuteAsync(this, "begin", cancellationToken).ConfigureAwait(false);
-                _connection.InTransaction = true;
-            }
-            _prevReader = await _connection.ExecuteReaderAsync(this, resolvedSql, cancellationToken).ConfigureAwait(false);
-            _readerLease = lease;
-            lease = null;
-            if (!_prevReader.ShouldContinue)
-            {
-                ReleaseReaderLease();
-            }
-            _connection.SetState(ConnectionState.Open);
-            return _prevReader;
-        }
-        catch (Exception ex)
-        {
-            lease?.Dispose();
-            if (Connection is null)
-            {
-                throw new InterfaceException("Command closed", ex);
-            }
-            else if (_connection.IsBaseStreamNull)
-            {
-                throw new InterfaceException("Connection closed in Command Execute", ex);
-            }
-            throw;
-        }
-    }
-
     /// <inheritdoc/>
     public override int ExecuteNonQuery()
     {

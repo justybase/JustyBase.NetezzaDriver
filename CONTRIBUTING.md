@@ -53,12 +53,17 @@ dotnet test .\src\JustyBase.NetezzaDriver.Tests\JustyBase.NetezzaDriver.Tests.cs
 pwsh .\eng\check-coverage.ps1 -ResultsDirectory TestResults\coverage
 ```
 
+The net10.0 coverage job checks the driver assembly only. The minimum
+line rates are 70% overall and 80% for protocol primitives. Both groups
+require 60% branch coverage. Run `pwsh ./eng/test-coverage.ps1` to check
+merging across partial classes and repeated reports.
+
 Nightly jobs (`.github/workflows/nightly.yml`, not part of the PR gate) run
 an extended fuzz campaign (`NZ_FUZZ_ITERATIONS=100000`), live integration
 tests when `NZ_DEV_*` secrets are configured, an experimental Stryker
-mutation run over the protocol primitives, and a replay-benchmark baseline
-capture. Test collections run in parallel in the Unit suite; classes that
-share the live appliance stay in the `Sequential` collection.
+mutation run over the protocol primitives, and a replay benchmark that
+flags time or allocation increases above 5% for review.
+Test collections run in parallel in the Unit suite. Classes that share the live appliance stay in the `Sequential` collection.
 
 Offline conformance (handshake failures, no appliance):
 

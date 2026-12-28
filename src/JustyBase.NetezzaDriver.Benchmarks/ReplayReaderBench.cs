@@ -220,9 +220,30 @@ public class ReplayReaderBench
         return rows;
     }
 
+    private System.Data.Common.DbDataReader? _firstReader;
+    private NzCommand? _firstCommand;
+
+    // BenchmarkDotNet runs one invocation per iteration when cleanup is present.
+    // Drain outside the measurement so this captures latency to the first row.
+    [Benchmark]
+    public bool Sync_FirstRow()
+    {
+        _firstCommand = _connection.CreateCommand(_fixture.Query);
+        _firstReader = _firstCommand.ExecuteReader();
+        return _firstReader.Read();
+    }
+
+    [IterationCleanup(Target = nameof(Sync_FirstRow))]
+    public void DrainAfterFirstRow()
+    {
+        _firstReader?.Dispose();
+        _firstCommand?.Dispose();
+    }
+
     [Benchmark]
     public async Task<int> Async_GetValue()
     {
+        _connection.UseLazyColumnDecoding = false;
         await using var command = _connection.CreateCommand(_fixture.Query);
         await using var reader = await command.ExecuteReaderAsync().ConfigureAwait(false);
         int rows = 0;

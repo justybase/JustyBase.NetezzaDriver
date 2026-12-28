@@ -10,6 +10,7 @@ namespace JustyBase.NetezzaDriver;
 internal sealed class CommandTimeoutScope : IDisposable
 {
     private readonly NzConnection _connection;
+    private readonly long _executionId;
     private readonly CancellationTokenSource? _cts;
     private readonly Timer? _timer;
     private int _timedOut;
@@ -26,6 +27,7 @@ internal sealed class CommandTimeoutScope : IDisposable
         CancellationToken callerToken)
     {
         _connection = connection;
+        _executionId = connection.ExecutionId;
 
         if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan)
         {
@@ -68,14 +70,14 @@ internal sealed class CommandTimeoutScope : IDisposable
 
         // The query may have completed between the timer firing and this
         // callback running. Do not send a stray cancel for an idle session.
-        if (!_connection.IsCommandInFlight)
+        if (!_connection.IsCommandInFlight || _connection.ExecutionId != _executionId)
         {
             return;
         }
 
         try
         {
-            _connection.CancelQuery();
+            _connection.CancelExecutionAsync(_executionId, CancellationToken.None).GetAwaiter().GetResult();
         }
         catch (Exception error)
         {
@@ -91,9 +93,9 @@ internal sealed class CommandTimeoutScope : IDisposable
             // The operation finished while the timer callback was starting.
         }
 
-        if (Volatile.Read(ref _stopped) == 0)
+        if (Volatile.Read(ref _stopped) == 0 && _connection.ExecutionId == _executionId)
         {
-            _connection.MarkCommandTimedOut();
+            _connection.MarkCommandTimedOut(_executionId);
         }
     }
 

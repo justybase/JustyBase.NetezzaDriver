@@ -7,7 +7,7 @@ namespace JustyBase.NetezzaDriver;
 /// <summary>
 /// Encoded rows for one Netezza external-table import.
 /// </summary>
-internal sealed class BulkInsertData
+internal sealed partial class BulkInsertData
 {
     internal const int MaxNVarCharCharacters = 16_000;
     internal const int MaxVarcharBytes = 64_000;
@@ -28,7 +28,7 @@ internal sealed class BulkInsertData
         ColumnDefinitions = columnDefinitions;
     }
 
-    internal int RowCount => _rows.Count;
+    internal int RowCount => _streaming?.Sent ?? _rows.Count;
     internal int ColumnCount { get; }
     internal string ColumnDefinitions { get; }
 
@@ -188,6 +188,11 @@ internal sealed class BulkInsertData
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        if (_streaming is not null)
+        {
+            await _streaming.WriteAsync(stream, EffectiveChunkSize(blockSize), cancellationToken).ConfigureAwait(false);
+            return;
+        }
         int chunkSize = EffectiveChunkSize(blockSize);
         byte[] buffer = new byte[chunkSize];
         int used = 0;

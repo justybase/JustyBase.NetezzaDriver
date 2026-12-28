@@ -236,6 +236,122 @@ public sealed class SessionStateAndPoolingTests
            $"Pooling=true;MaxPoolSize={maxPoolSize};PoolTimeout={poolTimeout};Timeout=5";
 
     [Fact]
+    public async Task TransparentPool_TimeoutRemovesHeadAndNextBorrowerCanOpen()
+    {
+        await using var server = NzReplayServer.Start(NzReplayFixture.LoadShipped("dimdate.nzreplay.gz"));
+        string cs = PooledConnectionString(server.Port, maxPoolSize: 1, poolTimeout: 1);
+        using var owner = new NzConnection(cs);
+        owner.Open();
+        using var timedOut = new NzConnection(cs);
+        var error = await Assert.ThrowsAsync<NetezzaException>(() => timedOut.OpenAsync());
+        Assert.Contains("pool timeout", error.Message, StringComparison.OrdinalIgnoreCase);
+        using var next = new NzConnection(cs);
+        Task waiting = next.OpenAsync();
+        Assert.False(waiting.IsCompleted);
+        owner.Close();
+        await waiting;
+        Assert.Equal(ConnectionState.Open, next.State);
+        next.Close();
+        NzConnection.ClearPool(owner);
+    }
+
+    [Fact]
+    public async Task TransparentPool_SkipsCancelledWaiterAndPreservesOrder()
+    {
+        await using var server = NzReplayServer.Start(NzReplayFixture.LoadShipped("dimdate.nzreplay.gz"));
+        string cs = PooledConnectionString(server.Port, maxPoolSize: 1, poolTimeout: 5);
+        using var owner = new NzConnection(cs);
+        owner.Open();
+        using var first = new NzConnection(cs);
+        using var cancelled = new NzConnection(cs);
+        using var last = new NzConnection(cs);
+        using var stop = new CancellationTokenSource();
+        var a = first.OpenAsync();
+        var b = cancelled.OpenAsync(stop.Token);
+        var c = last.OpenAsync();
+        stop.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b);
+        NzConnection.ClearPool(owner);
+        owner.Close();
+        await a;
+        Assert.False(c.IsCompleted);
+        await first.CloseAsync();
+        await c;
+        Assert.Equal(ConnectionState.Open, last.State);
+        last.Close();
+        NzConnection.ClearPool(last);
+    }
+
+    [Fact]
+    public async Task TransparentPool_CloseConnection_ReleasesSingleSlotToWaiters()
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        await using var server = NzReplayServer.Start(fixture);
+        string cs = PooledConnectionString(server.Port, maxPoolSize: 1, poolTimeout: 5);
+        using var first = new NzConnection(cs);
+        first.Open();
+        using var cmd = first.CreateCommand(fixture.Query);
+        await using var reader = await cmd.ExecuteReaderAsync(System.Data.CommandBehavior.CloseConnection);
+        Assert.True(await reader.ReadAsync());
+
+        async Task RentAsync()
+        {
+            await using var next = new NzConnection(cs);
+            await next.OpenAsync();
+            Assert.Equal(ConnectionState.Open, next.State);
+            using var query = next.CreateCommand(fixture.Query);
+            await using var result = await query.ExecuteReaderAsync();
+            Assert.True(await result.ReadAsync());
+        }
+
+        var waiters = Task.WhenAll(RentAsync(), RentAsync(), Task.Run(() =>
+        {
+            using var next = new NzConnection(cs);
+            next.Open();
+            Assert.Equal(System.Data.ConnectionState.Open, next.State);
+        }));
+        Assert.False(waiters.IsCompleted);
+        await reader.DisposeAsync();
+        await waiters;
+        Assert.Equal(System.Data.ConnectionState.Closed, first.State);
+        NzConnection.ClearAllPools();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TransparentPool_TruncatedResult_DiscardsSessionAndRestoresCapacity(bool useAsync)
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        var truncated = fixture.Segments[^1][..(fixture.Segments[^1].Length / 2)];
+        await using var server = NzReplayServer.Start(fixture, new NzReplayOptions
+        {
+            ResponseOverride = (sql, _) => sql == fixture.Query ? truncated : null,
+            CloseAfterResponse = (sql, _) => sql == fixture.Query,
+        });
+        string cs = PooledConnectionString(server.Port, maxPoolSize: 1, poolTimeout: 3);
+        using var first = new NzConnection(cs);
+        await first.OpenAsync();
+        using var cmd = first.CreateCommand(fixture.Query);
+        await using (var reader = await cmd.ExecuteReaderAsync(CommandBehavior.CloseConnection))
+        {
+            Assert.True(useAsync ? await reader.ReadAsync() : reader.Read());
+            await Assert.ThrowsAnyAsync<IOException>(async () =>
+            {
+                while (useAsync ? await reader.ReadAsync() : reader.Read()) { }
+            });
+        }
+        Assert.Equal(ConnectionState.Closed, first.State);
+        int start = server.Queries.Count;
+        using var next = new NzConnection(cs);
+        await next.OpenAsync();
+        Assert.Contains(server.Queries.Skip(start),
+            sql => sql.StartsWith("set nz_encoding", StringComparison.OrdinalIgnoreCase));
+        next.Close();
+        NzConnection.ClearAllPools();
+    }
+
+    [Fact]
     public async Task TransparentPool_ReusesCleanSessionWithoutNewHandshake()
     {
         NzConnection.ClearAllPools();

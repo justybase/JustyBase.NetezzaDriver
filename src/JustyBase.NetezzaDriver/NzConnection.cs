@@ -97,6 +97,9 @@ public sealed partial class NzConnection : DbConnection
     // Identifies the physical session. A cancel request that waited on the
     // per-connection gate must not hit a session opened after a reconnect.
     private int _sessionGeneration;
+    internal int SessionGeneration => Volatile.Read(ref _sessionGeneration);
+    private long _executionId;
+    internal long ExecutionId => Volatile.Read(ref _executionId);
 
     /// <summary>
     /// Claims the connection's single operation slot. The returned lease must
@@ -978,7 +981,10 @@ public sealed partial class NzConnection : DbConnection
     /// this connection. No request is sent when the connection is closed or no
     /// session is established.
     /// </summary>
-    public async Task CancelQueryAsync(CancellationToken cancellationToken = default)
+    public Task CancelQueryAsync(CancellationToken cancellationToken = default)
+        => CancelExecutionAsync(ExecutionId, cancellationToken);
+
+    internal async Task CancelExecutionAsync(long executionId, CancellationToken cancellationToken)
     {
         var backendKey = Volatile.Read(ref _backendKeyData);
         if (backendKey is null || _stream is null || _state == ConnectionState.Closed)
@@ -1004,7 +1010,7 @@ public sealed partial class NzConnection : DbConnection
             // Never cancel an idle session or one whose answer is already
             // complete: a late cancel request can reach the idle session
             // afterwards and abort its open transaction.
-            if (!_commandInFlight || _answerComplete)
+            if (!_commandInFlight || _answerComplete || ExecutionId != executionId)
             {
                 return;
             }
@@ -1052,7 +1058,7 @@ public sealed partial class NzConnection : DbConnection
                 throw new NetezzaException("Cancel request connection timeout");
             }
 
-            if (connected)
+            if (connected && ExecutionId == executionId && _commandInFlight && !_answerComplete)
             {
                 using var cancelStream = new NetworkStream(socket, ownsSocket: false);
                 Canceling.WriteCancelRequest(
@@ -1110,145 +1116,6 @@ public sealed partial class NzConnection : DbConnection
         'Netezza Python Client Version {NzConnectionHelpers.NZPY_CLIENT_VERSION}',
         '{procArch}',
         'OS Platform: {Environment.OSVersion}'{osUsername}";
-    }
-
-    /// <summary>
-    /// Sends initial connection queries to setup database session
-    /// </summary>
-    private bool ConnSendQuery(string dateStyle = "ISO")
-    {
-        if (!Execute(_nzCommand, "set nz_encoding to 'utf8'"))
-            return false;
-
-        // Set the Datestyle to the format the driver expects
-        string query = dateStyle switch
-        {
-            "MDY" => "set DateStyle to 'US'",
-            "DMY" => "set DateStyle to 'EUROPEAN'",
-            _ => "set DateStyle to 'ISO'"
-        };
-
-        if (!Execute(_nzCommand, query))
-            return false;
-
-        _nzCommand.CommandText = BuildClientInfoQuery(SendClientOsUser);
-        using var rdr = _nzCommand.ExecuteReader();
-
-        while (rdr.Read())
-        {
-            var row = new object[5];
-            rdr.GetValues(row);
-            _serverVersion = (row[0] as string) ?? "no version info";
-            _logger?.LogDebug("Version info: {Row0}, {Row1}, {Row2}, {Row3}, {Row4}",
-                row[0], row[1], row[2], row[3], row[4]);
-        }
-
-
-        if (!Execute(_nzCommand, $"SET CLIENT_VERSION = '{NzConnectionHelpers.NZPY_CLIENT_VERSION}'"))
-            return false;
-
-        foreach (var (name, value) in _sessionSettings)
-        {
-            if (!Execute(_nzCommand, $"SET {name} = {NzParameter.ValueToSqlLiteral(value)}"))
-                return false;
-            _logger?.LogDebug("Applied session setting {SessionSetting}={SessionValue}", name, value);
-        }
-
-
-        _nzCommand.CommandText = @"select ascii(' ') as space, encoding as ccsid from _v_database where objid = current_db";
-        using var rdr2 = _nzCommand.ExecuteReader();
-        while (rdr2.Read())
-        {
-            var row = new object[2];
-            rdr2.GetValues(row);
-            _logger?.LogDebug("Space: {Row0}, CCSID: {Row1}", row[0], row[1]);
-        }
-
-        _nzCommand.CommandText = @"select feature from _v_odbc_feature where spec_level = '3.5'";
-        using var rdr3 = _nzCommand.ExecuteReader();
-        while (rdr3.Read())
-        {
-            var row = new object[1];
-            rdr3.GetValues(row);
-            _logger?.LogDebug("Feature: {Row0}", row[0]);
-        }
-        _nzCommand.CommandText = "select identifier_case, current_catalog, current_user";
-
-        using var rdr4 = _nzCommand.ExecuteReader();
-        while (rdr4.Read())
-        {
-            var row = new object[3];
-            rdr4.GetValues(row);
-            _logger?.LogDebug("Case: {Row0}, Catalog: {Row1}, User: {Row2}", row[0], row[1], row[2]);
-        }
-
-        return true;
-    }
-
-    private async Task<bool> ConnSendQueryAsync(string dateStyle = "ISO", CancellationToken cancellationToken = default)
-    {
-        if (!await ExecuteAsync(_nzCommand, "set nz_encoding to 'utf8'", cancellationToken).ConfigureAwait(false))
-            return false;
-
-        string query = dateStyle switch
-        {
-            "MDY" => "set DateStyle to 'US'",
-            "DMY" => "set DateStyle to 'EUROPEAN'",
-            _ => "set DateStyle to 'ISO'"
-        };
-
-        if (!await ExecuteAsync(_nzCommand, query, cancellationToken).ConfigureAwait(false))
-            return false;
-
-        _nzCommand.CommandText = BuildClientInfoQuery(SendClientOsUser);
-        await using var rdr = await _nzCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await rdr.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            var row = new object[5];
-            rdr.GetValues(row);
-            _serverVersion = (row[0] as string) ?? "no version info";
-            _logger?.LogDebug("Version info: {Row0}, {Row1}, {Row2}, {Row3}, {Row4}",
-                row[0], row[1], row[2], row[3], row[4]);
-        }
-
-        if (!await ExecuteAsync(_nzCommand, $"SET CLIENT_VERSION = '{NzConnectionHelpers.NZPY_CLIENT_VERSION}'", cancellationToken).ConfigureAwait(false))
-            return false;
-
-        foreach (var (name, value) in _sessionSettings)
-        {
-            if (!await ExecuteAsync(_nzCommand, $"SET {name} = {NzParameter.ValueToSqlLiteral(value)}", cancellationToken).ConfigureAwait(false))
-                return false;
-            _logger?.LogDebug("Applied session setting {SessionSetting}={SessionValue}", name, value);
-        }
-
-        _nzCommand.CommandText = @"select ascii(' ') as space, encoding as ccsid from _v_database where objid = current_db";
-        await using var rdr2 = await _nzCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await rdr2.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            var row = new object[2];
-            rdr2.GetValues(row);
-            _logger?.LogDebug("Space: {Row0}, CCSID: {Row1}", row[0], row[1]);
-        }
-
-        _nzCommand.CommandText = @"select feature from _v_odbc_feature where spec_level = '3.5'";
-        await using var rdr3 = await _nzCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await rdr3.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            var row = new object[1];
-            rdr3.GetValues(row);
-            _logger?.LogDebug("Feature: {Row0}", row[0]);
-        }
-
-        _nzCommand.CommandText = "select identifier_case, current_catalog, current_user";
-        await using var rdr4 = await _nzCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await rdr4.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            var row = new object[3];
-            rdr4.GetValues(row);
-            _logger?.LogDebug("Case: {Row0}, Catalog: {Row1}, User: {Row2}", row[0], row[1], row[2]);
-        }
-
-        return true;
     }
 
     private SecurityLevelCode _securityLevel = SecurityLevelCode.PreferredUnsecured;
@@ -1460,351 +1327,6 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
-    private const int ProtocolSyncTimeoutMs = 2000;
-
-    private byte? _protocolSyncPushback;
-
-    private static NetezzaException ProtocolSyncError(string? context, string detail)
-    {
-        var preview = string.IsNullOrEmpty(context)
-            ? ""
-            : context.Replace('\r', ' ').Replace('\n', ' ');
-        if (preview.Length > 80)
-        {
-            preview = preview[..80];
-        }
-        return new NetezzaException(
-            $"Connection protocol out of sync before executing \"{preview}\": {detail}. Reconnect required.");
-    }
-
-    /// <summary>
-    /// Test helper: send a simple query packet without consuming the backend response
-    /// (simulates abandoned SELECT CURRENT_SID after cancel/timeout).
-    /// Writes via the socket to avoid BufferedStream's "can't write while read buffer
-    /// is non-empty" restriction when RFQ padding is still buffered.
-    /// </summary>
-    internal void InjectUnreadQuery(string sql)
-    {
-        ArgumentNullException.ThrowIfNull(sql);
-        ArgumentNullException.ThrowIfNull(_socket);
-
-        var queryBytes = Encoding.UTF8.GetBytes(sql);
-        var packet = new byte[1 + 4 + queryBytes.Length + 1];
-        packet[0] = (byte)'P';
-        if (_commandNumber != -1)
-        {
-            _commandNumber += 1;
-            if (_commandNumber > 100000)
-            {
-                _commandNumber = 1;
-            }
-            Core.IPack(_commandNumber, packet.AsSpan(1));
-        }
-        else
-        {
-            packet[1] = 0xFF;
-            packet[2] = 0xFF;
-            packet[3] = 0xFF;
-            packet[4] = 0xFF;
-        }
-
-        queryBytes.CopyTo(packet.AsSpan(5));
-        packet[5 + queryBytes.Length] = 0;
-        _socket.Send(packet);
-    }
-
-    private bool TryReadByteNow(out byte value)
-    {
-        value = 0;
-        if (_readBuffer is null || _socket is null)
-        {
-            return false;
-        }
-
-        // Prefer bytes already buffered by the read buffer: no socket probing.
-        if (_readBuffer.BytesBuffered > 0)
-        {
-            value = _readBuffer.ReadByte();
-            return true;
-        }
-
-        // Non-blocking probe: BufferedStream/SslStream return immediately when they
-        // already have buffered bytes; otherwise NetworkStream hits a non-blocking
-        // socket and fails at once (no ~1ms ReceiveTimeout on the healthy empty path).
-        bool wasBlocking = _socket.Blocking;
-        try
-        {
-            _socket.Blocking = false;
-            int read = _stream.ReadByte();
-            if (read < 0)
-            {
-                return false;
-            }
-            value = (byte)read;
-            return true;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-        catch (SocketException)
-        {
-            return false;
-        }
-        finally
-        {
-            _socket.Blocking = wasBlocking;
-        }
-    }
-
-    private void ReadExactWithDeadline(Span<byte> buffer, long deadlineTickCount64, string? context, string detail)
-    {
-        // Bytes already in the application buffer are available immediately.
-        int offset = _readBuffer!.ReadBuffered(buffer);
-        while (offset < buffer.Length)
-        {
-            if (Environment.TickCount64 > deadlineTickCount64)
-            {
-                throw ProtocolSyncError(context, detail);
-            }
-
-            var oldTimeout = _socket.ReceiveTimeout;
-            try
-            {
-                var remainingMs = (int)Math.Clamp(deadlineTickCount64 - Environment.TickCount64, 1, ProtocolSyncTimeoutMs);
-                _socket.ReceiveTimeout = remainingMs;
-                int read = _stream.Read(buffer.Slice(offset));
-                if (read <= 0)
-                {
-                    throw ProtocolSyncError(context, detail);
-                }
-                offset += read;
-            }
-            catch (IOException ex)
-            {
-                throw ProtocolSyncError(context, $"{detail} ({ex.Message})");
-            }
-            catch (SocketException ex)
-            {
-                throw ProtocolSyncError(context, $"{detail} ({ex.Message})");
-            }
-            finally
-            {
-                _socket.ReceiveTimeout = oldTimeout;
-            }
-        }
-    }
-
-    private void SkipBytesExact(int count, long deadlineTickCount64, string? context, string detail)
-    {
-        while (count > 0)
-        {
-            int chunk = Math.Min(count, _tmp_buffer.Length);
-            ReadExactWithDeadline(_tmp_buffer.AsSpan(0, chunk), deadlineTickCount64, context, detail);
-            count -= chunk;
-        }
-    }
-
-    /// <summary>
-    /// Non-blocking: discard leading 0x00 padding already buffered. If a non-null
-    /// byte is found, stash it in <see cref="_protocolSyncPushback"/>.
-    /// Returns true when orphaned (non-null) data is present.
-    /// </summary>
-    private bool TryDetectOrphanedData()
-    {
-        _protocolSyncPushback = null;
-        while (TryReadByteNow(out byte b))
-        {
-            if (b != 0)
-            {
-                _protocolSyncPushback = b;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private bool TryReadProtocolByte(long deadlineTickCount64, out byte value)
-    {
-        if (_protocolSyncPushback is byte pushed)
-        {
-            _protocolSyncPushback = null;
-            value = pushed;
-            return true;
-        }
-
-        // Serve from the read buffer before touching the socket deadline logic.
-        if (_readBuffer is not null && _readBuffer.BytesBuffered > 0)
-        {
-            value = _readBuffer.ReadByte();
-            return true;
-        }
-
-        if (Environment.TickCount64 > deadlineTickCount64)
-        {
-            value = 0;
-            return false;
-        }
-
-        var oldTimeout = _socket.ReceiveTimeout;
-        try
-        {
-            var remainingMs = (int)Math.Clamp(deadlineTickCount64 - Environment.TickCount64, 1, ProtocolSyncTimeoutMs);
-            _socket.ReceiveTimeout = remainingMs;
-            int read = _stream.ReadByte();
-            if (read < 0)
-            {
-                value = 0;
-                return false;
-            }
-            value = (byte)read;
-            return true;
-        }
-        catch (IOException)
-        {
-            value = 0;
-            return false;
-        }
-        catch (SocketException)
-        {
-            value = 0;
-            return false;
-        }
-        finally
-        {
-            _socket.ReceiveTimeout = oldTimeout;
-        }
-    }
-
-    /// <summary>
-    /// If a previous command left an unread backend response on the wire
-    /// (e.g. abandoned SELECT CURRENT_SID), consume it up to ReadyForQuery before
-    /// the next query so leftover RowDescription/DataRow are not mis-attributed.
-    /// Called after the normal 4-byte null padding skip in PreExecution.
-    /// </summary>
-    private void EnsureProtocolSynced(string? context = null)
-    {
-        if (_stream is null || _socket is null || _readBuffer is null)
-        {
-            return;
-        }
-
-        // Fast path: nothing buffered beyond the padding already skipped.
-        if (!TryDetectOrphanedData())
-        {
-            return;
-        }
-
-        _logger?.LogDebug("Orphaned backend data before command, draining. Context: {Context}", context);
-
-        var deadline = Environment.TickCount64 + ProtocolSyncTimeoutMs;
-        Span<byte> headerScratch = stackalloc byte[8];
-
-        while (true)
-        {
-            if (!TryReadProtocolByte(deadline, out byte type))
-            {
-                throw ProtocolSyncError(context, "orphaned response incomplete (no ReadyForQuery)");
-            }
-
-            while (type == 0)
-            {
-                if (!TryReadProtocolByte(deadline, out type))
-                {
-                    throw ProtocolSyncError(context, "truncated orphaned null padding");
-                }
-            }
-
-            // Netezza messages: type + 4-byte header, then type-specific payload.
-            ReadExactWithDeadline(headerScratch[..4], deadline, context, $"truncated orphaned header for type 0x{type:x2}");
-
-            if (type == (byte)BackendMessageCode.ReadyForQuery || type == (byte)'L')
-            {
-                // Discard trailing null padding already buffered after RFQ (non-blocking).
-                // Do not wait — in-flight nulls for this orphan are usually already present
-                // after the inject-test delay; waiting would risk eating the next response.
-                while (TryReadByteNow(out byte b))
-                {
-                    if (b != 0)
-                    {
-                        _protocolSyncPushback = b;
-                        break;
-                    }
-                }
-                if (_protocolSyncPushback is byte leftover && leftover != 0)
-                {
-                    continue;
-                }
-                _protocolSyncPushback = null;
-                return;
-            }
-
-            // '0' and 'A' have only the shared 4-byte header (same as IntepretReturnedByte).
-            if (type == (byte)'0' || type == (byte)'A')
-            {
-                continue;
-            }
-
-            // Binary row: after the 4-byte header skip, payload is 8 + rowLength (same as ResReadDbosTuple).
-            if (type == (byte)BackendMessageCode.RowStandard)
-            {
-                ReadExactWithDeadline(headerScratch, deadline, context, "truncated orphaned RowStandard header");
-                int rowLength = BinaryPrimitives.ReadInt32BigEndian(headerScratch[4..8]);
-                if (rowLength < 0 || rowLength > ProtocolLengthValidator.MaxPayloadLength)
-                {
-                    throw ProtocolSyncError(context, $"invalid orphaned RowStandard rowLength={rowLength}");
-                }
-                SkipBytesExact(rowLength, deadline, context, "truncated orphaned RowStandard payload");
-                continue;
-            }
-
-            // EmptyQueryResponse ('I') carries a length-prefixed body after the header
-            // (same layout as NoticeResponse in IntepretReturnedByte).
-            if (type is (byte)BackendMessageCode.CommandComplete
-                or (byte)BackendMessageCode.ErrorResponse
-                or (byte)BackendMessageCode.NoticeResponse
-                or (byte)BackendMessageCode.EmptyQueryResponse
-                or (byte)BackendMessageCode.RowDescription
-                or (byte)BackendMessageCode.DataRow
-                or (byte)BackendMessageCode.RowDescriptionStandard
-                or (byte)'P')
-            {
-                ReadExactWithDeadline(headerScratch[..4], deadline, context, $"truncated orphaned length for type 0x{type:x2}");
-                int len = BinaryPrimitives.ReadInt32BigEndian(headerScratch[..4]);
-                if (len < 0 || len > ProtocolLengthValidator.MaxPayloadLength)
-                {
-                    throw ProtocolSyncError(context, $"invalid orphaned length={len} for type 0x{type:x2}");
-                }
-                if (len > 0)
-                {
-                    SkipBytesExact(len, deadline, context, $"truncated orphaned payload for type 0x{type:x2}");
-                }
-                continue;
-            }
-
-            // Unknown length-prefixed backend message
-            ReadExactWithDeadline(headerScratch[..4], deadline, context, $"truncated orphaned length for unknown type 0x{type:x2}");
-            int unknownLen = BinaryPrimitives.ReadInt32BigEndian(headerScratch[..4]);
-            if (unknownLen < 0 || unknownLen > ProtocolLengthValidator.MaxPayloadLength)
-            {
-                throw ProtocolSyncError(context, $"invalid orphaned length={unknownLen} for unknown type 0x{type:x2}");
-            }
-            if (unknownLen > 0)
-            {
-                SkipBytesExact(unknownLen, deadline, context, $"truncated orphaned payload for unknown type 0x{type:x2}");
-            }
-        }
-    }
-
-    private async Task EnsureProtocolSyncedAsync(string? context = null, CancellationToken cancellationToken = default)
-    {
-        // Orphaned payloads are already buffered after cancel/timeout waits in practice;
-        // use the same drain against the shared stream.
-        cancellationToken.ThrowIfCancellationRequested();
-        EnsureProtocolSynced(context);
-        await Task.CompletedTask.ConfigureAwait(false);
-    }
-
     /// <inheritdoc/>
     protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel)
     {
@@ -1910,6 +1432,7 @@ public sealed partial class NzConnection : DbConnection
     /// <inheritdoc/>
     public override void Close()
     {
+        Interlocked.Increment(ref _executionId);
         ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
         if (_holdsPoolSession && CaptureAndPushPooledSessionSync())
             return;
@@ -1943,6 +1466,7 @@ public sealed partial class NzConnection : DbConnection
     /// <inheritdoc/>
     public override async Task CloseAsync()
     {
+        Interlocked.Increment(ref _executionId);
         ReleasePendingUnloadTransfer(cleanupCreatedFile: true);
         if (_holdsPoolSession && await CaptureAndPushPooledSessionAsync().ConfigureAwait(false))
             return;
@@ -2052,6 +1576,12 @@ public sealed partial class NzConnection : DbConnection
         {
             return await ExecuteAsync(command, sql, cancellationToken).ConfigureAwait(false);
         }
+        catch when (data.IsStreaming && _protocolFaulted)
+        {
+            // An interrupted DATA transfer cannot be resumed or returned to the pool.
+            try { await CloseAsync().ConfigureAwait(false); } catch { /* preserve source failure */ }
+            throw;
+        }
         finally
         {
             _pendingBulkData = null;
@@ -2082,86 +1612,6 @@ public sealed partial class NzConnection : DbConnection
         }
     }
 
-    private void OpenCore(ClientTypeId clientVersionId, bool useBufferedStream, bool setSocketBufferSizes)
-    {
-        Volatile.Write(ref _protocolReadUnavailable, 1);
-        if (_tmp_buffer.Length == 0)
-        {
-            _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
-        }
-
-        if (_poolingEnabled)
-        {
-            _activePoolKey = BuildPoolKey(clientVersionId, useBufferedStream, setSocketBufferSizes);
-            if (TryRentValidatedSync(_activePoolKey))
-                return;
-            ReservePoolSlotSync(GetPoolState(_activePoolKey));
-            _holdsPoolSession = true;
-        }
-
-        _state = ConnectionState.Connecting;
-        _stream = Initialize(_host, _port, useBufferedStream, setSocketBufferSizes);
-        _announcedClientType = EffectiveClientType(clientVersionId);
-        Handshake handShake = new(
-            _socket,
-            _stream,
-            _host,
-            _sslCerFilePath,
-            _loggerFactory,
-            _rejectUnauthorized,
-            _verifyHostname,
-            _sslTargetHost)
-        {
-            NPSCLIENT_TYPE_PYTHON = _announcedClientType,
-            SendClientOsUser = _sendClientOsUser,
-            RequireForwardSecrecy = _requireForwardSecrecy,
-            KerberosStrict = _kerberosEnabled,
-            KerberosUsername = _kerberosUsername.Length > 0 ? _kerberosUsername : null,
-            KerberosPassword = _kerberosPassword.Length > 0 ? _kerberosPassword : null,
-            KerberosDomain = _kerberosDomain.Length > 0 ? _kerberosDomain : null,
-        };
-        Stream? response;
-        try
-        {
-            response = handShake.Startup(_database, _securityLevel, _user, _password, null);
-        }
-        finally
-        {
-            _lastKerberosAuthCode = handShake.LastKerberosAuthCode;
-        }
-
-        _backendKeyData = handShake.BackendKeyData;
-        Interlocked.Increment(ref _sessionGeneration);
-
-        if (response is not null)
-        {
-            _stream = response;
-            _readBuffer?.Dispose();
-            _readBuffer = new NzReadBuffer(_stream, ReadBufferSize);
-            Volatile.Write(ref _protocolReadUnavailable, 0);
-            _protocolFaulted = false;
-            _messageInProgress = false;
-            _protocolRowNumber = 0;
-            _currentProtocolRowNumber = 0;
-        }
-        else
-        {
-            throw new NetezzaException("Error in handshake");
-        }
-
-        _nzCommand = (NzCommand)CreateCommand();
-        if (!ConnSendQuery())
-        {
-            _logger?.LogWarning("Error sending initial setup queries");
-        }
-        _commandNumber = 0;
-
-        InTransaction = false;
-        ResetSessionStateTracking();
-        _state = ConnectionState.Open;
-        CreatedAt = DateTime.UtcNow;
-    }
-
     /// <inheritdoc/>
     public override Task OpenAsync(CancellationToken cancellationToken)
     {
@@ -2190,86 +1640,4 @@ public sealed partial class NzConnection : DbConnection
             throw;
         }
     }
-
-    private async Task OpenCoreAsync(ClientTypeId clientVersionId, bool useBufferedStream, bool setSocketBufferSizes, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        Volatile.Write(ref _protocolReadUnavailable, 1);
-        if (_tmp_buffer.Length == 0)
-        {
-            _tmp_buffer = ArrayPool<byte>.Shared.Rent(4096);
-        }
-
-        if (_poolingEnabled)
-        {
-            _activePoolKey = BuildPoolKey(clientVersionId, useBufferedStream, setSocketBufferSizes);
-            if (await TryRentValidatedAsync(_activePoolKey, cancellationToken).ConfigureAwait(false))
-                return;
-            await ReservePoolSlotAsync(GetPoolState(_activePoolKey), cancellationToken).ConfigureAwait(false);
-            _holdsPoolSession = true;
-        }
-
-        _state = ConnectionState.Connecting;
-        _stream = await InitializeAsync(_host, _port, useBufferedStream, setSocketBufferSizes, cancellationToken).ConfigureAwait(false);
-        _announcedClientType = EffectiveClientType(clientVersionId);
-        Handshake handShake = new(
-            _socket,
-            _stream,
-            _host,
-            _sslCerFilePath,
-            _loggerFactory,
-            _rejectUnauthorized,
-            _verifyHostname,
-            _sslTargetHost)
-        {
-            NPSCLIENT_TYPE_PYTHON = _announcedClientType,
-            SendClientOsUser = _sendClientOsUser,
-            RequireForwardSecrecy = _requireForwardSecrecy,
-            KerberosStrict = _kerberosEnabled,
-            KerberosUsername = _kerberosUsername.Length > 0 ? _kerberosUsername : null,
-            KerberosPassword = _kerberosPassword.Length > 0 ? _kerberosPassword : null,
-            KerberosDomain = _kerberosDomain.Length > 0 ? _kerberosDomain : null,
-        };
-        Stream? response;
-        try
-        {
-            response = await handShake.StartupAsync(_database, _securityLevel, _user, _password, null, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _lastKerberosAuthCode = handShake.LastKerberosAuthCode;
-        }
-
-        _backendKeyData = handShake.BackendKeyData;
-        Interlocked.Increment(ref _sessionGeneration);
-
-        if (response is not null)
-        {
-            _stream = response;
-            _readBuffer?.Dispose();
-            _readBuffer = new NzReadBuffer(_stream, ReadBufferSize);
-            Volatile.Write(ref _protocolReadUnavailable, 0);
-            _protocolFaulted = false;
-            _messageInProgress = false;
-            _protocolRowNumber = 0;
-            _currentProtocolRowNumber = 0;
-        }
-        else
-        {
-            throw new NetezzaException("Error in handshake");
-        }
-
-        _nzCommand = (NzCommand)CreateCommand();
-        if (!await ConnSendQueryAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
-        {
-            _logger?.LogWarning("Error sending initial setup queries");
-        }
-        _commandNumber = 0;
-
-        InTransaction = false;
-        ResetSessionStateTracking();
-        _state = ConnectionState.Open;
-        CreatedAt = DateTime.UtcNow;
-    }
-
 }

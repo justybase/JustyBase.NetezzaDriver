@@ -8,6 +8,100 @@ namespace JustyBase.NetezzaDriver.Tests;
 public sealed class BulkCopyLiveTests
 {
     [Fact(Timeout = 60000)]
+    public async Task StreamingBulk_InterruptAfterFirstBlockClosesSession()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var progress = new RowProgress();
+        async IAsyncEnumerable<object?[]> Rows()
+        {
+            string text = new('x', 500);
+            for (int i = 0; i < 10_000; i++)
+            {
+                if (progress.Rows > 0)
+                    stop.Cancel();
+                yield return [text];
+            }
+            await Task.Yield();
+        }
+        await using var connection = NewConnection();
+        await connection.OpenAsync(stop.Token);
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE CS_STREAM_STOP (TXT NVARCHAR(500))");
+        await cmd.ExecuteNonQueryAsync(stop.Token);
+        var copy = connection.CreateBulkCopy();
+        copy.DestinationTableName = "CS_STREAM_STOP";
+        copy.StreamingColumnWidths.Add(500);
+        copy.StreamingProgress = progress;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => copy.WriteToServerAsync(Rows(), stop.Token));
+        Assert.InRange(progress.Rows, 1, 9999);
+        Assert.Equal(ConnectionState.Closed, connection.State);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task StreamingBulk_UsesDeclaredWidthsAndReportsRows()
+    {
+        static async IAsyncEnumerable<object?[]> Rows()
+        {
+            yield return [1, "zażółć 😀"];
+            await Task.Yield();
+            yield return [2, null];
+            yield return [3, "a\tb\nc\\d"];
+        }
+
+        var token = TestContext.Current.CancellationToken;
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE CS_STREAM_TEST (ID INT, TXT NVARCHAR(80))");
+        await cmd.ExecuteNonQueryAsync(token);
+        var copy = connection.CreateBulkCopy();
+        copy.DestinationTableName = "CS_STREAM_TEST";
+        copy.StreamingColumnWidths.Add(10);
+        copy.StreamingColumnWidths.Add(80);
+        var progress = new RowProgress();
+        copy.StreamingProgress = progress;
+        Assert.Equal(3, await copy.WriteToServerAsync(Rows(), token));
+        Assert.Equal(3, progress.Rows);
+        cmd.CommandText = "SELECT TXT FROM CS_STREAM_TEST ORDER BY ID";
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal("zażółć 😀", reader.GetString(0));
+        Assert.True(await reader.ReadAsync(token));
+        Assert.True(reader.IsDBNull(0));
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal("a\tb\nc\\d", reader.GetString(0));
+        Assert.False(await reader.ReadAsync(token));
+    }
+
+    private sealed class RowProgress : IProgress<int>
+    {
+        internal int Rows { get; private set; }
+        public void Report(int value) => Rows = value;
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task StreamingBulk_BadRowDisconnectsAndPreservesSourceError()
+    {
+        static async IAsyncEnumerable<object?[]> Rows()
+        {
+            yield return [1];
+            await Task.Yield();
+            yield return ["oversized"];
+        }
+        var token = TestContext.Current.CancellationToken;
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE CS_STREAM_BAD (ID INT)");
+        await cmd.ExecuteNonQueryAsync(token);
+        var copy = connection.CreateBulkCopy();
+        copy.DestinationTableName = "CS_STREAM_BAD";
+        copy.StreamingColumnWidths.Add(3);
+        await Assert.ThrowsAsync<ArgumentException>(() => copy.WriteToServerAsync(Rows(), token));
+        Assert.Equal(ConnectionState.Closed, connection.State);
+        await connection.OpenAsync(token);
+        cmd.CommandText = "SELECT 42";
+        Assert.Equal(42, await cmd.ExecuteScalarAsync(token));
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task BulkCopyTransfersTypedUnicodeAndNullValues()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

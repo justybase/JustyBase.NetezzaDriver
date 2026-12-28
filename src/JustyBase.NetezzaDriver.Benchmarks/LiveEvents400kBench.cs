@@ -19,7 +19,7 @@ public class LiveEvents400kBench
 
     // Explicit projection and deterministic order keep runs comparable with
     // the shared replay fixture and the other driver harnesses.
-    private const string Query = """
+    internal const string Query = """
         SELECT
             T1.EVENT_ID
             , T1.CUSTOMER_ID

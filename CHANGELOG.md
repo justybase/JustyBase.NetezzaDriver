@@ -2,6 +2,23 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 2.1.0
+
+- Added bounded streaming bulk insert for asynchronous row sources with
+  explicit column widths and optional progress reporting.
+- Pool waiters share a FIFO queue and wake on available capacity.
+- A reader or command deadline from a prior execution cannot take over a
+  reopened session. Row decoding and GetValues avoid redundant loop checks.
+
+### Fixed
+
+- Closing or disposing a reader honors `CommandBehavior.CloseConnection`.
+  Disposing a previous reader cannot release the current command's lease.
+- Waiting pool borrowers can reuse returned sessions at maximum capacity.
+  Successful validation restores the open state. Truncated responses
+  invalidate the session, and cancellation no longer drains the same
+  response twice.
+
 ## 2.0.0
 
 ### Added

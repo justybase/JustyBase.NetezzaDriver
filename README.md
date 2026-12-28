@@ -182,14 +182,21 @@ The driver deliberately focuses on the ADO.NET core. It does **not** include:
 - element-wise decoding for array and JSON/JSONB columns — they surface as
   raw payload text (JSON-family text is decoded UTF-8/Latin-9 automatically);
   cast or extract values in SQL;
-- streaming bulk copy from an arbitrary sequence — `NzBulkCopy` buffers source
-  rows to infer external-column widths and fallback eligibility;
+- automatic width inference for streaming bulk copy — set `StreamingColumnWidths`
+  before passing an asynchronous row source;
 - `CancellationToken` parameters on the `NzConnection.Meta` catalog helpers.
 
 A connection allows one active operation. Starting a second command while a
 reader owns the connection throws `InvalidOperationException` instead of
 interleaving protocol responses. Cancellation requests use a separate plaintext
 socket even for TLS sessions; see [SECURITY.md](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/SECURITY.md).
+
+Pass `CommandBehavior.CloseConnection` to `ExecuteReader` or `ExecuteReaderAsync`
+when the reader should close its connection. Dispose the reader even if you
+consume every row. The connection stays reserved until the reader is closed
+or disposed. With pooling enabled, this returns a healthy session to the pool.
+Synchronous and asynchronous callers waiting for capacity share a FIFO queue.
+Closing the connection invalidates its active reader and statement deadline.
 
 ## Parameterized queries
 
@@ -286,13 +293,56 @@ represented safely by the text import format (for example, `byte[]`, non-finite
 floating-point values or unsupported control characters) use row-by-row
 `INSERT` fallback. One-row writes also use the fallback.
 
-Source rows are buffered in memory before transfer so the driver can infer
+These overloads buffer rows in memory before transfer so the driver can infer
 external-column widths and determine whether fallback is required before
 starting the statement. External-table bulk copy is enabled by default. To
 force row-by-row inserts, set `BulkInsert = false` in
 `NzConnectionStringBuilder` (or `BulkInsert=False` in the connection string).
 Setting `ExternalTableTransfers=false` refuses every server-requested
 external-table transfer and likewise forces the row-by-row fallback.
+
+### Streaming bulk inserts
+
+Use the `IAsyncEnumerable<object?[]>` overload for a single-pass source. Set
+one NVARCHAR width per column in source order. The example assumes a target
+with an integer ID and an NVARCHAR name.
+
+```csharp
+static async IAsyncEnumerable<object?[]> Rows()
+{
+    for (int id = 0; id < 1_000_000; id++)
+    {
+        if ((id & 16383) == 0) await Task.Yield();
+        yield return [id, $"item-{id}"];
+    }
+}
+
+var copy = connection.CreateBulkCopy();
+copy.DestinationTableName = "ADMIN.TARGET";
+copy.ColumnNames.Add("ID");
+copy.ColumnNames.Add("NAME");
+copy.StreamingColumnWidths.Add(11);
+copy.StreamingColumnWidths.Add(100);
+copy.StreamingProgress = new Progress<int>(sent => Console.WriteLine(sent));
+int inserted = await copy.WriteToServerAsync(Rows(), cancellationToken);
+```
+
+Widths apply to formatted values in UTF-16 code units (1–16,000 each,
+64,000 total). The escaped row including separators and newline must fit
+64,000 UTF-8 bytes. The driver buffers one encoded row and a transfer
+block of up to 1 MiB. The source must honor cancellation and should not
+issue commands on the destination connection.
+
+Both `BulkInsert` and `ExternalTableTransfers` must be enabled. An empty
+source sends no SQL. Each nonempty stream uses one external-table INSERT.
+An unsupported value, source failure or cancellation during DATA transfer
+invalidates and closes the session without retry. Progress counts rows sent.
+Check the returned count and transaction outcome before treating rows as
+committed. If the connection fails after the final block, verify the target
+before retrying.
+
+### Ordinary external-table SQL
+
 Ordinary external-table SQL (not `NzBulkCopy`) additionally requires
 `LocalDataDir` by default and a literal path in the statement; server log
 files are written inside `LocalDataDir`. For migration from 1.14.x where

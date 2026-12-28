@@ -27,6 +27,37 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     private bool _disposed;
     private readonly bool _singleRow;
     private bool _singleRowFirstRowReturned;
+    private readonly int _sessionGeneration;
+    private readonly long _executionId;
+    private bool _closeConnection;
+    private OperationLease? _lease;
+
+    internal void AttachLease(OperationLease lease)
+    {
+        // Transfer connection ownership only after ExecuteReader succeeded.
+        _closeConnection = (_nzCommand.RequestedBehavior & CommandBehavior.CloseConnection) != 0;
+        _lease = lease;
+        if (!_opened)
+            FinishReading();
+    }
+
+    private void FinishReading()
+    {
+        StopTimeoutScope();
+        // Keep exclusive access until Close when the reader owns the connection.
+        if (!_closeConnection)
+            Interlocked.Exchange(ref _lease, null)?.Dispose();
+    }
+
+    private bool FinishClose()
+    {
+        _opened = false;
+        DisposeTimeoutScope();
+        Interlocked.Exchange(ref _lease, null)?.Dispose();
+        bool close = _closeConnection;
+        _closeConnection = false;
+        return close && _sessionGeneration == _nzConnection.SessionGeneration;
+    }
 
     private DataTable? _schemaTable;
     private ReadOnlyCollection<DbColumn>? _columnSchema;
@@ -77,6 +108,8 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     {
         _nzCommand = nzCommand ?? throw new ArgumentNullException(nameof(nzCommand));
         _nzConnection = nzCommand.Connection as NzConnection ?? throw new ArgumentNullException(nameof(nzCommand), "The command is not associated with an NzConnection.");
+        _sessionGeneration = _nzConnection.SessionGeneration;
+        _executionId = _nzConnection.ExecutionId;
         _singleRow = (nzCommand.RequestedBehavior & CommandBehavior.SingleRow) != 0;
 
         if (initializeReader)
@@ -136,7 +169,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     public override bool Read()
     {
         // Fast path for common case
-        if (_disposed || !_opened || _needsToBeNextResultCalled)
+        if (IsClosed || _needsToBeNextResultCalled)
         {
             return false;
         }
@@ -147,8 +180,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         if (_singleRow && _singleRowFirstRowReturned)
         {
             DrainRemainingDiscardingRows();
-            StopTimeoutScope();
-            _nzCommand.ReleaseReaderLease();
+            FinishReading();
             return false;
         }
 
@@ -186,8 +218,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         {
             if (!_opened)
             {
-                StopTimeoutScope();
-                _nzCommand.ReleaseReaderLease();
+                FinishReading();
             }
         }
     }
@@ -224,7 +255,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     public override Task<bool> ReadAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_disposed || !_opened || _needsToBeNextResultCalled)
+        if (IsClosed || _needsToBeNextResultCalled)
         {
             return Task.FromResult(false);
         }
@@ -248,8 +279,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
                 {
                     if (!_opened)
                     {
-                        StopTimeoutScope();
-                        _nzCommand.ReleaseReaderLease();
+                        FinishReading();
                     }
                     return Task.FromResult(result.Value);
                 }
@@ -257,6 +287,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
             catch (NetezzaException ex) when (ex.SqlState == "22021")
             {
                 _opened = false;
+                FinishReading();
                 return Task.FromException<bool>(ex);
             }
             catch (NetezzaException) when (TimedOut)
@@ -297,13 +328,20 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         {
             return await ReadAsyncCore(readToken).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (_executionId != _nzConnection.ExecutionId)
+        {
+            _opened = false;
+            throw;
+        }
         catch (OperationCanceledException) when (TimedOut && !cancellationToken.IsCancellationRequested)
         {
+            _opened = false;
             await _nzConnection.HandleReaderTimeoutAsync(_nzCommand).ConfigureAwait(false);
             throw new NetezzaException("Command timeout");
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            _opened = false;
             await _nzConnection.HandleUserCancellationAsync(_nzCommand).ConfigureAwait(false);
             throw;
         }
@@ -321,8 +359,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
             linkedSource?.Dispose();
             if (!_opened)
             {
-                StopTimeoutScope();
-                _nzCommand.ReleaseReaderLease();
+                FinishReading();
             }
         }
     }
@@ -386,7 +423,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     {
         try
         {
-            if (!_disposed && _opened)
+            if (!IsClosed && !_nzConnection.AnswerComplete)
             {
                 base.Close();
                 // Fast drain: skip undecodable row payloads, still process
@@ -396,9 +433,8 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         }
         finally
         {
-            _opened = false;
-            DisposeTimeoutScope();
-            _nzCommand.ReleaseReaderLease();
+            if (FinishClose())
+                _nzConnection.Close();
         }
     }
 
@@ -423,7 +459,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     {
         try
         {
-            if (!_disposed && _opened)
+            if (!IsClosed && !_nzConnection.AnswerComplete)
             {
                 base.Close();
                 await DrainRemainingDiscardingRowsAsync(cancellationToken).ConfigureAwait(false);
@@ -431,9 +467,8 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
         }
         finally
         {
-            _opened = false;
-            DisposeTimeoutScope();
-            _nzCommand.ReleaseReaderLease();
+            if (FinishClose())
+                await _nzConnection.CloseAsync().ConfigureAwait(false);
         }
     }
 
@@ -483,6 +518,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateOrdinal(int ordinal)
     {
+        if (_executionId != _nzConnection.ExecutionId) ThrowCannotRead();
         if ((uint)ordinal >= (uint)FieldCount)
         {
             ThrowOrdinalOutOfRange(ordinal);
@@ -496,7 +532,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ValidateCanRead()
     {
-        if (_disposed || !_opened) ThrowCannotRead();
+        if (IsClosed) ThrowCannotRead();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -550,7 +586,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     public override bool HasRows => _hasRows;
 
     /// <inheritdoc/>
-    public override bool IsClosed => !_opened || _disposed;
+    public override bool IsClosed => !_opened || _disposed || _executionId != _nzConnection.ExecutionId;
 
     /// <inheritdoc/>
     public override int RecordsAffected => _nzCommand._recordsAffected;
@@ -868,7 +904,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override object GetValue(int ordinal)
     {
-        ValidateCanRead();
+        if (_disposed || !_opened) ThrowCannotRead();
         ValidateOrdinal(ordinal);
         return _nzCommand.GetValue(ordinal).GetValue();
     }
@@ -877,7 +913,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override bool IsDBNull(int ordinal)
     {
-        ValidateCanRead();
+        if (_disposed || !_opened) ThrowCannotRead();
         ValidateOrdinal(ordinal);
         return _nzCommand.IsDBNullFast(ordinal);
     }
@@ -894,7 +930,8 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
 
         for (int i = 0; i < copyCount; i++)
         {
-            Unsafe.Add(ref valuesRef, i) = GetValue(i);
+            // State and ordinal range were checked once above. Keep lazy decoding.
+            Unsafe.Add(ref valuesRef, i) = _nzCommand.GetValue(i).GetValue();
         }
 
         return copyCount;
@@ -903,7 +940,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// <inheritdoc/>
     public override long GetBytes(int ordinal, long dataOffset, byte[]? buffer, int bufferOffset, int length)
     {
-        ValidateCanRead();
+        if (_disposed || !_opened) ThrowCannotRead();
         ValidateOrdinal(ordinal);
 
         ArgumentOutOfRangeException.ThrowIfNegative(dataOffset, nameof(dataOffset));
@@ -1007,7 +1044,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     /// <inheritdoc/>
     public override long GetChars(int ordinal, long dataOffset, char[]? buffer, int bufferOffset, int length)
     {
-        ValidateCanRead();
+        if (_disposed || !_opened) ThrowCannotRead();
         ValidateOrdinal(ordinal);
 
         ArgumentOutOfRangeException.ThrowIfNegative(dataOffset, nameof(dataOffset));
@@ -1255,6 +1292,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     public override bool NextResult()
     {
         ThrowIfDisposed();
+        if (IsClosed) return false;
         _needsToBeNextResultCalled = false;
         InvalidateSchemaCache();
         return _opened;
@@ -1265,6 +1303,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     {
         cancellationToken.ThrowIfCancellationRequested();
         ThrowIfDisposed();
+        if (IsClosed) return Task.FromResult(false);
         _needsToBeNextResultCalled = false;
         InvalidateSchemaCache();
         return Task.FromResult(_opened);
@@ -1281,7 +1320,7 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     }
 
     /// <summary>Gets whether the reader is still open and able to advance to the next row.</summary>
-    public bool ShouldContinue => _opened && !_disposed;
+    public bool ShouldContinue => !IsClosed;
 
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

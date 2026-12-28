@@ -26,7 +26,10 @@ public sealed partial class NzConnection
     private sealed class PooledSessionState
     {
         public readonly Stack<PooledSession> Idle = new();
+        public readonly LinkedList<TaskCompletionSource> Waiters = new();
         public int Total;
+
+        public void SignalHead() => Waiters.First?.Value.TrySetResult();
     }
 
     private sealed class PooledSession
@@ -94,7 +97,8 @@ public sealed partial class NzConnection
             drained = [.. state.Idle];
             state.Idle.Clear();
             state.Total -= drained.Count;
-            Monitor.PulseAll(state);
+            if (drained.Count != 0)
+                state.SignalHead();
         }
 
         foreach (var session in drained)
@@ -114,7 +118,7 @@ public sealed partial class NzConnection
         lock (state)
         {
             state.Total = Math.Max(0, state.Total - 1);
-            Monitor.PulseAll(state);
+            state.SignalHead();
         }
     }
 
@@ -129,46 +133,83 @@ public sealed partial class NzConnection
         _activePoolKey = null;
     }
 
-    // ----- rent (sync) -----
-
-    private void ReservePoolSlotSync(PooledSessionState state)
+    // Called under the pool lock. A returned session remains in Total, so every
+    // waiter must check Idle before deciding whether the pool is exhausted.
+    private bool TryAcquireLocked(PooledSessionState state, string poolKey, out PooledSession? snapshot)
     {
+        PruneExpiredLocked(state);
+        if (state.Idle.TryPop(out snapshot))
+            return true;
+        if (state.Total >= _poolMaxSize)
+            return false;
+
+        state.Total++;
+        _activePoolKey = poolKey;
+        _holdsPoolSession = true;
+        return true;
+    }
+
+    private long RemainingPoolWait(long deadline)
+    {
+        long remaining = deadline - Environment.TickCount64;
+        if (remaining <= 0)
+            throw PoolTimeoutError();
+        return remaining;
+    }
+
+    // One FIFO for Open and OpenAsync. The signalled head keeps its place
+    // until it claims a slot. Cancellation never transfers a session to a
+    // borrower that has already gone away.
+    private async ValueTask<PooledSession?> AcquireAsync(
+        PooledSessionState state, string poolKey, long deadline, CancellationToken token)
+    {
+        LinkedListNode<TaskCompletionSource> node;
         lock (state)
         {
-            long deadline = Environment.TickCount64 + _poolTimeoutSeconds * 1000L;
-            while (state.Total >= _poolMaxSize)
+            if (state.Waiters.Count == 0 && TryAcquireLocked(state, poolKey, out var available))
+                return available;
+            node = state.Waiters.AddLast(new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        }
+        try
+        {
+            await node.Value.Task.WaitAsync(TimeSpan.FromMilliseconds(RemainingPoolWait(deadline)), token)
+                .ConfigureAwait(false);
+            lock (state)
             {
-                PruneExpiredLocked(state);
-                if (state.Total < _poolMaxSize)
-                    break;
-
-                long remaining = deadline - Environment.TickCount64;
-                if (remaining <= 0)
-                {
-                    throw new NetezzaException(
-                        $"Connection pool timeout: no pooled session became available within {_poolTimeoutSeconds} seconds (MaxPoolSize={_poolMaxSize}).");
-                }
-
-                Monitor.Wait(state, TimeSpan.FromMilliseconds(remaining));
+                token.ThrowIfCancellationRequested();
+                if (state.Waiters.First != node || !TryAcquireLocked(state, poolKey, out var snapshot))
+                    throw new InvalidOperationException("The pool signalled a waiter without available capacity.");
+                return snapshot;
             }
-
-            state.Total++;
+        }
+        catch (TimeoutException)
+        {
+            throw PoolTimeoutError();
+        }
+        finally
+        {
+            lock (state)
+            {
+                state.Waiters.Remove(node);
+                if (state.Idle.Count != 0 || state.Total < _poolMaxSize)
+                    state.SignalHead();
+            }
         }
     }
+
+    private NetezzaException PoolTimeoutError() => new(
+        $"Connection pool timeout: no pooled session became available within {_poolTimeoutSeconds} seconds (MaxPoolSize={_poolMaxSize}).");
 
     private bool TryRentValidatedSync(string poolKey)
     {
         var state = GetPoolState(poolKey);
+        long deadline = Environment.TickCount64 + _poolTimeoutSeconds * 1000L;
         while (true)
         {
-            PooledSession? snapshot;
-            lock (state)
-            {
-                PruneExpiredLocked(state);
-                if (state.Idle.Count == 0)
-                    return false;
-                snapshot = state.Idle.Pop();
-            }
+            var pending = AcquireAsync(state, poolKey, deadline, CancellationToken.None);
+            var snapshot = pending.IsCompletedSuccessfully ? pending.Result : pending.AsTask().GetAwaiter().GetResult();
+            if (snapshot is null)
+                return false; // Reserved a slot for a new physical session.
 
             if (!IsSnapshotUsable(snapshot))
             {
@@ -181,6 +222,7 @@ public sealed partial class NzConnection
             try
             {
                 Execute(_nzCommand, "SELECT 1");
+                _state = ConnectionState.Open;
                 return true;
             }
             catch (Exception)
@@ -191,47 +233,16 @@ public sealed partial class NzConnection
         }
     }
 
-    // ----- rent (async) -----
-
-    private async Task ReservePoolSlotAsync(PooledSessionState state, CancellationToken cancellationToken)
-    {
-        long deadline = Environment.TickCount64 + _poolTimeoutSeconds * 1000L;
-        while (true)
-        {
-            lock (state)
-            {
-                PruneExpiredLocked(state);
-                if (state.Total < _poolMaxSize)
-                {
-                    state.Total++;
-                    return;
-                }
-            }
-
-            long remaining = deadline - Environment.TickCount64;
-            if (remaining <= 0)
-            {
-                throw new NetezzaException(
-                    $"Connection pool timeout: no pooled session became available within {_poolTimeoutSeconds} seconds (MaxPoolSize={_poolMaxSize}).");
-            }
-
-            await Task.Delay((int)Math.Min(remaining, 25), cancellationToken).ConfigureAwait(false);
-        }
-    }
-
     private async Task<bool> TryRentValidatedAsync(string poolKey, CancellationToken cancellationToken)
     {
         var state = GetPoolState(poolKey);
+        long deadline = Environment.TickCount64 + _poolTimeoutSeconds * 1000L;
         while (true)
         {
-            PooledSession? snapshot;
-            lock (state)
-            {
-                PruneExpiredLocked(state);
-                if (state.Idle.Count == 0)
-                    return false;
-                snapshot = state.Idle.Pop();
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            var snapshot = await AcquireAsync(state, poolKey, deadline, cancellationToken).ConfigureAwait(false);
+            if (snapshot is null)
+                return false;
 
             if (!IsSnapshotUsable(snapshot))
             {
@@ -244,6 +255,7 @@ public sealed partial class NzConnection
             try
             {
                 await ExecuteAsync(_nzCommand, "SELECT 1", cancellationToken).ConfigureAwait(false);
+                _state = ConnectionState.Open;
                 return true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -506,7 +518,7 @@ public sealed partial class NzConnection
         {
             snapshot.IdleSince = DateTime.UtcNow;
             state.Idle.Push(snapshot);
-            Monitor.PulseAll(state);
+            state.SignalHead();
         }
     }
 }

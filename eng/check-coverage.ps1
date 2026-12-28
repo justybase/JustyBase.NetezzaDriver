@@ -2,24 +2,22 @@
 # `dotnet test --collect:"XPlat Code Coverage"`.
 #
 # Three gates are intentional:
-#   * Protocol primitives: 75% line coverage. These are the byte-level
+#   * Protocol primitives: 80% line coverage. These are the byte-level
 #     decoders, parameter formatting and reader primitives that can be fully
 #     exercised offline. (Raised from the Rust driver's 70% parity gate.)
-#   * Overall driver: a ratcheting floor (60% line). Bulk copy, external
+#   * Overall driver: a ratcheting floor (70% line). Bulk copy, external
 #     tables and parts of the catalog/DDL surface require a live appliance
 #     and are exercised by the conformance profile instead.
 #   * Branch coverage: derived from the per-line condition data in the
 #     Cobertura reports, so a line gate cannot be passed by touching lines
 #     without exercising their alternatives.
-# Gates sit a few points below the measured baseline (overall ~63% line /
-# ~53% branch, core ~79% line / ~70% branch) to absorb platform variance
-# between the windows and ubuntu runners; raise them as coverage grows.
+# Raise thresholds only after checking comparable Windows and Linux runs.
 [CmdletBinding()]
 param(
     [string]$ResultsDirectory = 'TestResults/coverage',
-    [double]$OverallMinimum = 60,
-    [double]$CoreMinimum = 75,
-    [double]$BranchMinimum = 50
+    [double]$OverallMinimum = 70,
+    [double]$CoreMinimum = 80,
+    [double]$BranchMinimum = 60
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,33 +27,34 @@ if ($reports.Count -eq 0) {
     throw "No coverage.cobertura.xml found under '$ResultsDirectory'."
 }
 
-# Merge reports by class + source line, keeping the highest hit count. This
-# handles multi-target runs and repeated test invocations without double
-# counting the same line.
-$lines = @{}
+# A partial class may have several files with the same line numbers.
+# Keep the best hit count per physical line across reports.
+$lines = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
 foreach ($report in $reports) {
     [xml]$document = Get-Content -LiteralPath $report.FullName
     foreach ($package in $document.coverage.packages.package) {
+        if ($package.name -cne 'JustyBase.NetezzaDriver') { continue }
         foreach ($class in $package.classes.class) {
+            $file = ([string]$class.filename).Replace('\', '/')
+            if (!$file) { throw "Missing source filename in $report" }
             foreach ($method in $class.methods.method) {
                 foreach ($line in $method.lines.line) {
-                    $key = '{0}|{1}' -f $class.name, $line.number
+                    $key = '{0}|{1}|{2}' -f $package.name, $file, $line.number
                     $hits = [int]$line.hits
-                    if (-not $lines.ContainsKey($key) -or $hits -gt $lines[$key].Hits) {
-                        # Cobertura line branch data: condition-coverage="50% (1/2)".
-                        $branchCovered = 0
-                        $branchValid = 0
-                        $conditionCoverage = $line.GetAttribute('condition-coverage')
-                        if ($conditionCoverage -match '\((\d+)/(\d+)\)') {
-                            $branchCovered = [int]$Matches[1]
-                            $branchValid = [int]$Matches[2]
-                        }
+                    if (!$lines.ContainsKey($key)) {
                         $lines[$key] = [pscustomobject]@{
                             Class         = [string]$class.name
                             Hits          = $hits
-                            BranchCovered = $branchCovered
-                            BranchValid   = $branchValid
+                            BranchCovered = 0
+                            BranchValid   = 0
                         }
+                    }
+                    $entry = $lines[$key]
+                    $entry.Hits = [Math]::Max($entry.Hits, $hits)
+                    # Counts alone cannot identify overlapping branch hits across runs.
+                    if ($line.GetAttribute('condition-coverage') -match '\((\d+)/(\d+)\)') {
+                        $entry.BranchCovered = [Math]::Max($entry.BranchCovered, [int]$Matches[1])
+                        $entry.BranchValid = [Math]::Max($entry.BranchValid, [int]$Matches[2])
                     }
                 }
             }
@@ -110,6 +109,8 @@ foreach ($entry in $lines.Values) {
         $coreBranchValid += $entry.BranchValid
     }
 }
+
+if (!$coreTotal) { throw "Missing protocol primitive coverage." }
 
 function Format-Rate([int]$Covered, [int]$Total) {
     if ($Total -eq 0) { return 'n/a' }
