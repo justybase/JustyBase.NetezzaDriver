@@ -2,6 +2,7 @@
 import gzip
 import json
 from pathlib import Path
+import re
 from statistics import median
 import struct
 import sys
@@ -41,9 +42,20 @@ def read_reports(results):
             key = " ".join((case["Method"], case["Parameters"] or "")).strip()
             values[key] = [case["Statistics"]["Median"],
                            case["Memory"]["BytesAllocatedPerOperation"]]
-    if len(hosts) != 1 or len(values) != 10:
-        raise ValueError("Expected nine replay measurements and one pool measurement on one host")
+    if len(hosts) != 1 or len(values) != 14:
+        raise ValueError(
+            "Expected nine replay, one pool and four streaming measurements on one host")
     return {"host": list(hosts.pop()), "values": values}
+
+
+def stream_rows(key):
+    # Streaming scenarios are named <shape>_<rows>x<columns>[_<block>], for
+    # example "Stream_WriteAsync Scenario=Escaped_100000x2_1M".
+    scenario = key.split("Scenario=", 1)[1]
+    match = re.search(r"_(\d+)x(\d+)", scenario)
+    if not match:
+        raise ValueError(f"Streaming scenario has no row count in {key}")
+    return int(match.group(1))
 
 
 def compare(current, previous):
@@ -76,6 +88,9 @@ def main(results, history):
         if key.startswith(("Sync_GetValue ", "Async_GetValue ")):
             rows, size = sizes[key.rsplit("_", 1)[-1]]
             rates = f"{rows * 1e9 / ns:,.0f} | {size * 1000 / ns:.2f} | {allocated / rows:.2f}"
+        elif key.startswith("Stream_WriteAsync "):
+            rows = stream_rows(key)
+            rates = f"{rows * 1e9 / ns:,.0f} | - | {allocated / rows:.2f}"
         print(f"| {key} | {ns / 1000:,.3f} | {time_delta} | {rates} | {allocation_delta} |")
     (results.parent / "replay-metrics.json").write_text(json.dumps(data, indent=2))
 

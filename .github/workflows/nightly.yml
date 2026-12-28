@@ -153,12 +153,13 @@ jobs:
               echo "No metrics available for run $run"
           done
 
-      - name: Measure reader and pool on loopback
+      - name: Measure reader, streaming and pool on loopback
         run: >
           dotnet run -c Release -f net10.0
           --project ./src/JustyBase.NetezzaDriver.Benchmarks
           -- --filter "*ReplayReaderBench.Sync_GetValue(*" "*ReplayReaderBench.Async_GetValue*"
           "*ReplayReaderBench.Sync_FirstRow*" "*PoolRentBench.Rent_Return_NoToken*"
+          "*StreamingBulkBench.Stream*"
           --exporters json
 
       - name: Compare medians on matching hosts

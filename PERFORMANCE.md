@@ -1445,9 +1445,14 @@ invariant text values. Unit tests cover all three and the live test passes.
 ## Nightly replay trends
 
 The nightly run measures synchronous and asynchronous GetValue scans, time
-to the first row (excluding disposal), and a tokenless pool rent/return.
-Throughput uses the uncompressed query response in decimal MB. Allocation
-per row uses BenchmarkDotNet's managed bytes per operation.
+to the first row (excluding disposal), a tokenless pool rent/return, and the
+client-side encoding of streaming bulk inserts. Reader throughput uses the
+uncompressed query response in decimal MB. Allocation per row uses
+BenchmarkDotNet's managed bytes per operation. The four streaming cases
+encode 100,000 rows to `Stream.Null` with no server: rows/s is the client
+encoding rate, and bytes per row includes the asynchronous row source (one
+`object?[]` and one string per row), matching the live profile below. MB/s is
+not reported for streaming because no payload byte count is taken.
 
 The job compares each run's median duration and allocation per operation
 with the median of up to five prior successful nightly runs on the same

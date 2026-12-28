@@ -4,6 +4,8 @@ All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
 ## 2.1.0
 
+### Added
+
 - Added bounded streaming bulk insert for asynchronous row sources with
   explicit column widths and optional progress reporting.
 - Pool waiters share a FIFO queue and wake on available capacity.

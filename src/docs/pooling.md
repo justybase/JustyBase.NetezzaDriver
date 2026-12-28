@@ -7,6 +7,23 @@ For transparent per-connection pooling with `Pooling=true`, see the
 `NzConnectionPool`, described below, is the explicit pool with min-size
 maintenance and checkout validation intervals.
 
+## Transparent pooling and reader lifecycle
+
+Transparent pooling (`Pooling=true`) has no min-size maintenance; it rents and
+returns physical sessions per `NzConnection`. Synchronous and asynchronous
+`Open`/`OpenAsync` callers waiting for capacity share a single FIFO queue. A
+returned session wakes the head waiter and is handed to it even when the pool
+is at `MaxPoolSize`; cancellation or `PoolTimeout` removes only the waiter that
+gave up. See [connection_options.md](connection_options.md#pooling).
+
+A reader keeps the connection reserved until it is closed or disposed, even
+after the last row was read. Dispose it in every path. A reader opened with
+`CommandBehavior.CloseConnection` closes its connection when the reader is
+closed or disposed, returning a healthy session to the pool. Disposing an
+older reader cannot release a lease held by a newer command, and closing the
+connection invalidates its active reader and statement deadline so a deadline
+from a previous execution cannot take over a reopened session.
+
 ## Features
 
 - Configurable minimum and maximum pool size

@@ -120,6 +120,17 @@ force the physical close. `NzConnection.ClearPool(connection)` closes the
 idle sessions for one connection string; `ClearAllPools()` closes all of
 them. After `Close()`, `Database`/`DataSource` keep their values.
 
+Borrowers waiting for capacity on a full transparent pool, synchronous
+`Open()` and asynchronous `OpenAsync()` alike, share one FIFO queue: a returned
+session wakes the waiter at the head and is handed to it before any new
+physical session is opened, even at `MaxPoolSize`. Cancellation or
+`PoolTimeout` removes only the waiter that gave up; a cancelled waiter never
+consumes a session. A reader opened with `CommandBehavior.CloseConnection`
+closes its connection when the reader is closed or disposed, which returns a
+healthy session to the pool. Dispose every reader even after reading all rows:
+the session stays reserved until then, and disposing an older reader does not
+release a lease held by a newer command.
+
 The explicit `NzConnectionPool` adds min-size maintenance, checkout
 validation intervals and background eviction. Its physical connections
 never join the transparent pool (the `Pooling` key is stripped from its

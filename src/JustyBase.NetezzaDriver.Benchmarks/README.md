@@ -35,6 +35,42 @@ checks the same session with SELECT 42 after each. Run on a development
 appliance during a suitable load window. Avoid competing workloads while
 comparing drivers. Use `--cancel-only` to run the cancellation checks alone.
 
+## Streaming bulk insert benchmark
+
+`StreamingBulkBench` measures the client-side encoding of a streaming bulk
+insert without a server. Each operation formats and escapes 100,000 rows,
+encodes them as UTF-8 and writes the DATA frames plus DONE to `Stream.Null`
+through the real `BulkInsertData` streaming path. Scenarios vary the row shape
+(integer plus text, escaped text with non-ASCII and surrogate pairs, and
+nulls/booleans) and the transfer block size. Allocations include the
+asynchronous row source (one `object?[]`, one boxed integer and one string per
+row), matching the README example and the live profile.
+
+```bash
+dotnet run -c Release --project src/JustyBase.NetezzaDriver.Benchmarks --framework net10.0 -- \
+  --filter '*StreamingBulkBench.Stream*'
+```
+
+The nightly `perf-replay` job includes these cases in its trend table; rows/s
+is derived from the scenario name and bytes per row is BenchmarkDotNet's
+managed allocation per operation divided by 100,000.
+
+Sample ShortRun run (2026-12-28, Windows 11 x64, .NET 10 NativeAOT,
+AMD Ryzen 7 7840HS; three measured iterations, directional only):
+
+| Scenario | Mean | Allocated | B/row |
+|---|---:|---:|---:|
+| `IntTxt_100000x2_1M` | 12.98 ms | 11.10 MB | 116.4 |
+| `IntTxt_100000x2_64K` | 12.52 ms | 10.17 MB | 106.6 |
+| `Escaped_100000x2_1M` | 15.84 ms | 12.63 MB | 132.4 |
+| `Nulls_100000x3_1M` | 10.61 ms | 10.34 MB | 108.4 |
+
+The 64 KiB case allocates less because its transfer buffer is 64 KiB instead
+of 1 MiB; that difference is fixed per operation, not per row. The nonzero
+Gen1/Gen2 counts come from those large buffers and the per-row source arrays.
+The B/row figures are close to the 113.1 bytes per row measured end-to-end for
+a live million-row streaming insert (which includes the same source iterator).
+
 ## DbDataReader benchmarks
 
 Recorded 2026-07-10 (driver 1.7.0) against a live Netezza appliance on Windows
