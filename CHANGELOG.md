@@ -2,6 +2,32 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 2.2.0
+
+### Added
+
+- `NzDataSource : DbDataSource` over the transparent pool. It creates
+  `NzConnection` instances from a connection string or builder snapshot, adds
+  `Pooling=true` when the key is absent, honors an explicit `Pooling=false`,
+  preserves the builder's `LoggerFactory` and binds `CreateCommand`/`CreateBatch`
+  to new unopened connections. Disposing a data source blocks new connections
+  but does not close idle sessions in the shared pool
+  (`NzConnection.ClearPool`/`ClearAllPools` remain explicit).
+  `NzFactory.CreateDataSource` returns an `NzDataSource`.
+- `NzBulkCopy.WriteToServerStreamingAsync(DbDataReader, CancellationToken)`
+  streams the remaining rows of a reader on a separate connection through one
+  external-table `INSERT` without buffering. Widths come from
+  `StreamingColumnWidths` when set, otherwise they are derived from the reader
+  schema before the first row is read; unbounded text, binary and unsupported
+  types fail before reading with guidance to set widths or use the buffered
+  overload. A reader on the destination connection is rejected up front and
+  the reader stays owned by the caller. Existing overloads are unchanged.
+- Pool soak diagnostics in the benchmark project (`--pool-soak`): JSONL samples
+  plus a summary of pool total/idle/waiters, checkout/operation latency
+  percentiles, GC heap, working set, private memory and handles for transparent
+  or explicit pools and steady or mixed workloads. The manual `pool-soak`
+  workflow runs it on a self-hosted `netezza` runner.
+
 ## 2.1.0
 
 ### Added

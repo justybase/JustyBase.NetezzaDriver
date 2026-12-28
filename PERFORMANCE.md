@@ -1490,4 +1490,62 @@ was 113.1 bytes per row, including the source iterator.
 
 In a separate stress run, five pooled sessions served 146,224 checkouts
 across three one-minute intervals with 10, 50 and 100 clients. This was
-a short contention test. It cannot establish long-term memory stability.
+a short contention test. It cannot establish long-term memory stability; use
+the `--pool-soak` tool described in
+`src/JustyBase.NetezzaDriver.Benchmarks/README.md#pool-soak` (and the manual
+`pool-soak` workflow) for longer runs with memory, latency and pool-size
+sampling.
+
+## Live profile reader streaming, 2026-12-28
+
+Windows x64, .NET 10 Release, local development appliance. The live profile
+now runs a second bulk-insert phase that copies the same million
+integer/text pairs through `WriteToServerStreamingAsync(DbDataReader)` from a
+temporary source table on a second connection (widths derived from the
+source schema) into a temporary target table. Both phases verify count,
+distinct IDs and their sum. One run:
+
+| Phase | Rows | rows/s | Allocated B/row |
+|---|---:|---:|---:|
+| `IAsyncEnumerable` streaming (explicit widths) | 1,000,000 | 108,679 | 113.6 |
+| `DbDataReader` streaming (schema-derived widths) | 1,000,000 | 104,842 | 72.7 |
+
+Throughput is dominated by the appliance and transfer. The reader phase
+allocates less managed memory per row because it does not build an async
+iterator state machine or interpolated strings for every row; the figure
+includes the source reader's decoding and the driver's encoding. Treat both
+rates as directional.
+
+## Pool soak, 2026-12-28
+
+Development appliance (local `127.0.0.1:5480`), Windows x64, .NET 10 Release.
+`--pool-soak` ran for 30 minutes with 25 clients, the transparent pool
+(`MaxPoolSize=10`, `PoolTimeout=120`), the mixed workload (80% `SELECT 42`,
+12% 10,000-row reads, 5% cancelled reads followed by a `SELECT 42` check, 3%
+dirty `SET CATALOG` forcing session replacement), 10 s samples and a forced
+compacting GC every 5 minutes. This is a longer development run than the
+3x1-minute stress above, not the 4-hour acceptance run; the manual
+`pool-soak` workflow is intended for that run on a self-hosted runner.
+
+| Metric | Result |
+|---|---:|
+| Completed operations | 156,473 |
+| Cancelled reads / dirty rotations | 7,552 / 4,695 |
+| Pool timeouts / unexpected errors | 0 / 0 |
+| Cancelled reads that left the session unusable (reconnect required) | 4 (0.05%) |
+| Pool total observed / maximum waiters | 10 (never above `MaxPoolSize`) / 15 |
+| Forced-GC heap after warmup (10-30 min) | 1.2-1.4 MiB; one runtime reading returned a negative value and is clamped to 0 by the tool |
+| Forced-GC heap slope / working-set slope / private slope | -0.42 / 2.99 / 1.72 MiB/h |
+| Heap after `ClearPool` + forced GC (retained) | 1.05 MiB (baseline 0.10 MiB; advisory limit 2 MiB) |
+| Handle slope | -2.34/h |
+| p95 operation latency, first vs last steady window | 819 ms -> 918 ms |
+
+The run showed no managed-heap growth, no handle growth and no pool
+overshoot. The working-set slope (2.99 MiB/h) exceeded the advisory 2 MiB/h
+threshold even though RSS stayed within 59-63 MiB across the run and private
+memory did not grow; a 30-minute window is too short for that slope to be
+conclusive, so it is reported as a warning for the longer run to settle. The
+four faulted sessions were cancelled reads where the driver's drain failed
+and the session was discarded by the pool on return (the documented
+reconnect path); the soak tool reports them separately from unexpected
+errors.
