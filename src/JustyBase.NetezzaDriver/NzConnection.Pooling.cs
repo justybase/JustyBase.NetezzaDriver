@@ -32,6 +32,24 @@ public sealed partial class NzConnection
         public void SignalHead() => Waiters.First?.Value.TrySetResult();
     }
 
+    internal readonly record struct TransparentPoolSnapshot(int Total, int Idle, int Waiters);
+
+    /// <summary>
+    /// Returns counters for the transparent pool matching
+    /// <paramref name="connection"/>'s connection string without opening a
+    /// session. Used by the pool soak diagnostics.
+    /// </summary>
+    internal static TransparentPoolSnapshot GetTransparentPoolSnapshot(NzConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        string poolKey = connection.BuildPoolKey(
+            ClientTypeId.SqlDotnet, useBufferedStream: false, setSocketBufferSizes: false);
+        if (!TransparentPools.TryGetValue(poolKey, out var state))
+            return default;
+        lock (state)
+            return new TransparentPoolSnapshot(state.Total, state.Idle.Count, state.Waiters.Count);
+    }
+
     private sealed class PooledSession
     {
         public required Socket Socket;

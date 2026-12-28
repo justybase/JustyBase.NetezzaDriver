@@ -32,6 +32,7 @@ public sealed class NzConnectionPool : IAsyncDisposable
     private readonly ConcurrentDictionary<NzConnection, byte> _active = new();
     private readonly CancellationTokenSource _disposeCts = new();
     private int _totalConnections;
+    private int _pendingRenters;
     private long _connectionValidationCount;
     private bool _disposed;
     private readonly object _disposeLock = new();
@@ -145,6 +146,8 @@ public sealed class NzConnectionPool : IAsyncDisposable
     internal bool IsDisposed => _disposed;
     internal long ConnectionValidationCount => Interlocked.Read(ref _connectionValidationCount);
     internal int TotalConnections => Volatile.Read(ref _totalConnections);
+    /// <summary>Number of renters currently waiting for a pool permit.</summary>
+    internal int PendingRenters => Volatile.Read(ref _pendingRenters);
 
     /// <summary>
     /// Test hook mirroring the accounting of a successful rent: tracks the
@@ -206,8 +209,16 @@ public sealed class NzConnectionPool : IAsyncDisposable
         bool permitAcquired = false;
         try
         {
-            await _semaphore.WaitAsync(rentToken).ConfigureAwait(false);
-            permitAcquired = true;
+            Interlocked.Increment(ref _pendingRenters);
+            try
+            {
+                await _semaphore.WaitAsync(rentToken).ConfigureAwait(false);
+                permitAcquired = true;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _pendingRenters);
+            }
             ObjectDisposedException.ThrowIf(_disposed, GetType().FullName!);
 
             while (true)

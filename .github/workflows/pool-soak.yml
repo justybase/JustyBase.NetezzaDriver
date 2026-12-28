@@ -1,0 +1,75 @@
+name: pool-soak
+
+# Manual long-running pool soak with memory, latency and pool-size sampling.
+# Requires a self-hosted runner labelled "netezza" that can reach the
+# appliance; the NZ_DEV_* repository secrets provide the credentials. There is
+# deliberately no schedule: a long run competes with other work on the
+# appliance and should be started only in a maintenance window.
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "Run length in minutes (default 240, keep below the job timeout)"
+        required: false
+        default: "240"
+      clients:
+        description: "Concurrent clients"
+        required: false
+        default: "25"
+      max_pool:
+        description: "Maximum pool size"
+        required: false
+        default: "10"
+      pool:
+        description: "Pool mode: transparent or explicit"
+        required: false
+        default: "transparent"
+      work_mix:
+        description: "Workload: mixed or steady"
+        required: false
+        default: "mixed"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pool-soak
+  cancel-in-progress: false
+
+jobs:
+  pool-soak:
+    name: Pool soak (live appliance)
+    runs-on: [self-hosted, netezza]
+    timeout-minutes: 300
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+
+      - name: Run pool soak
+        env:
+          NZ_DEV_HOST: ${{ secrets.NZ_DEV_HOST }}
+          NZ_DEV_PORT: ${{ secrets.NZ_DEV_PORT }}
+          NZ_DEV_DATABASE: ${{ secrets.NZ_DEV_DB }}
+          NZ_DEV_USER: ${{ secrets.NZ_DEV_USER }}
+          NZ_DEV_PASSWORD: ${{ secrets.NZ_DEV_PASSWORD }}
+        run: >
+          dotnet run -c Release -f net10.0
+          --project ./src/JustyBase.NetezzaDriver.Benchmarks
+          -- --pool-soak --duration-minutes=${{ inputs.duration_minutes }}
+          --clients=${{ inputs.clients }} --max-pool=${{ inputs.max_pool }}
+          --pool=${{ inputs.pool }} --work-mix=${{ inputs.work_mix }}
+          --sample-seconds=10 --forced-gc-minutes=60
+          --output=pool-soak/results.jsonl
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pool-soak
+          path: pool-soak/
+          if-no-files-found: warn

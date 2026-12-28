@@ -71,6 +71,45 @@ Gen1/Gen2 counts come from those large buffers and the per-row source arrays.
 The B/row figures are close to the 113.1 bytes per row measured end-to-end for
 a live million-row streaming insert (which includes the same source iterator).
 
+## Pool soak
+
+`--pool-soak` runs a long-lived mixed checkout workload against a live
+appliance and writes one JSON sample per `--sample-seconds` to a JSONL file
+plus a `*.summary.json` summary. It covers both the transparent
+(`Pooling=true`) and explicit (`NzConnectionPool`) pools. Each operation
+times the checkout (`OpenAsync`/`RentAsync`) and the full operation including
+return. The mixed workload is 80% `SELECT 42`, 12% reading 10,000 rows, 5% a
+cancelled read followed by a `SELECT 42` usability check, and 3% a dirty
+`SET CATALOG` statement that forces physical session replacement; `steady`
+runs only `SELECT 42`.
+
+Every sample records completed operations and rate, errors, timeouts,
+cancellations and rotations, p50/p95/p99/max checkout and operation latency
+from a lock-free histogram, pool total/idle/waiters/active, managed heap, GC
+heap size/fragmentation, total allocated bytes, Gen0/1/2 counts, working set,
+private memory and handle count. A forced compacting GC with a post-GC heap
+reading runs at startup, at each `--forced-gc-minutes` checkpoint, before
+pool teardown and after `ClearPool`/explicit pool disposal; `ForcedGc=true`
+marks samples whose `ManagedHeapBytes` was taken after that GC.
+
+```powershell
+dotnet run -c Release -f net10.0 --project src/JustyBase.NetezzaDriver.Benchmarks -- `
+  --pool-soak --duration-minutes=240 --clients=25 --max-pool=10 --pool=transparent `
+  --work-mix=mixed --sample-seconds=10 --forced-gc-minutes=60 --output=pool-soak/results.jsonl
+```
+
+The summary reports least-squares slopes after the first 10% of the run
+(heap slope from forced-GC readings only, working set, private bytes, handles)
+and the retained heap after the pool is cleared. Advisory acceptance
+thresholds: heap slope <= 1 MiB/h, working-set and private slope <= 2 MiB/h,
+handle slope <= 5/h, retained heap after clearing the pool <= max(2 MiB, 10%
+of baseline live heap), no unexpected errors or pool timeouts, pool total <=
+`MaxPoolSize`, last steady-window p95 <= 2x the first. Runs shorter than 10
+minutes report slope and latency-drift warnings as advisory. The process exits
+non-zero on warnings only with `--fail-on-warn`. The `pool-soak` GitHub
+workflow runs the same command manually on a self-hosted `netezza` runner and
+uploads the JSONL and summary artifacts.
+
 ## DbDataReader benchmarks
 
 Recorded 2026-07-10 (driver 1.7.0) against a live Netezza appliance on Windows

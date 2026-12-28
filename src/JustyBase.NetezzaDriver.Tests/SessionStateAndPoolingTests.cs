@@ -480,6 +480,85 @@ public sealed class SessionStateAndPoolingTests
         }
     }
 
+    [Fact]
+    public async Task TransparentPool_SnapshotReportsTotalIdleAndWaiters()
+    {
+        NzConnection.ClearAllPools();
+        await using var server = NzReplayServer.Start(NzReplayFixture.LoadShipped("dimdate.nzreplay.gz"));
+        string cs = PooledConnectionString(server.Port, maxPoolSize: 1, poolTimeout: 5);
+        using var owner = new NzConnection(cs);
+        owner.Open();
+        var snapshot = NzConnection.GetTransparentPoolSnapshot(owner);
+        Assert.Equal(1, snapshot.Total);
+        Assert.Equal(0, snapshot.Idle);
+        Assert.Equal(0, snapshot.Waiters);
+
+        using var waiting = new NzConnection(cs);
+        Task openTask = waiting.OpenAsync();
+        await WaitUntilAsync(() => NzConnection.GetTransparentPoolSnapshot(owner).Waiters == 1);
+        snapshot = NzConnection.GetTransparentPoolSnapshot(owner);
+        Assert.Equal(1, snapshot.Total);
+        Assert.Equal(0, snapshot.Idle);
+        Assert.Equal(1, snapshot.Waiters);
+
+        owner.Close();
+        await openTask;
+        snapshot = NzConnection.GetTransparentPoolSnapshot(owner);
+        Assert.Equal(1, snapshot.Total);
+        Assert.Equal(0, snapshot.Idle);
+        Assert.Equal(0, snapshot.Waiters);
+
+        waiting.Close();
+        snapshot = NzConnection.GetTransparentPoolSnapshot(owner);
+        Assert.Equal(1, snapshot.Total);
+        Assert.Equal(1, snapshot.Idle);
+        Assert.Equal(0, snapshot.Waiters);
+        NzConnection.ClearAllPools();
+    }
+
+    [Fact]
+    public async Task ExplicitPool_PendingRentersCountsWaiters()
+    {
+        await using var server = NzReplayServer.Start(NzReplayFixture.LoadShipped("dimdate.nzreplay.gz"));
+        var pool = new NzConnectionPool(new NzConnectionStringBuilder
+        {
+            Host = "127.0.0.1",
+            Database = "JUST_DATA",
+            UserName = "replay",
+            Password = "replay",
+            Port = server.Port,
+            MaxPoolSize = 1,
+        });
+        try
+        {
+            var lease = await pool.RentAsync();
+            Assert.Equal(0, pool.PendingRenters);
+
+            Task<PooledNzConnection> pending = pool.RentAsync();
+            await WaitUntilAsync(() => pool.PendingRenters == 1);
+            Assert.Equal(1, pool.PendingRenters);
+
+            await lease.DisposeAsync();
+            var second = await pending;
+            Assert.Equal(0, pool.PendingRenters);
+            await second.DisposeAsync();
+        }
+        finally
+        {
+            await pool.DisposeAsync();
+        }
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "Condition was not reached within 5 seconds.");
+            await Task.Delay(10);
+        }
+    }
+
     // ---------- cancel on idle session ----------
 
     [Fact]
