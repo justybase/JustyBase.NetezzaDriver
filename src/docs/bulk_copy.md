@@ -45,12 +45,15 @@ count must match `ColumnNames` when that list is set.
 | `WriteToServerAsync(DataTable, CancellationToken)` | all rows in column order |
 | `WriteToServerAsync(DbDataReader, CancellationToken)` | all remaining rows asynchronously |
 | `WriteToServerAsync(IAsyncEnumerable<object?[]>, CancellationToken)` | single-pass asynchronous rows, streamed (see below) |
+| `WriteToServerStreamingAsync(DbDataReader, CancellationToken)` | remaining reader rows, streamed without buffering (see below) |
 
 The return value is the number of rows inserted. The collection, `DataTable`
 and `IDataReader` overloads enumerate source rows before the statement starts,
 because the driver must infer external-column widths and decide whether
 fallback is needed before sending anything. The `IAsyncEnumerable<object?>`
-overload streams rows and requires explicit widths; see
+overload streams rows and requires explicit widths;
+`WriteToServerStreamingAsync(DbDataReader, CancellationToken)` streams reader
+rows using explicit widths or widths derived from the reader schema; see
 [Streaming bulk inserts](#streaming-bulk-inserts).
 
 ## Streaming bulk inserts
@@ -113,6 +116,85 @@ int inserted = await bulk.WriteToServerAsync(Rows(), cancellationToken);
   `NetezzaException`. Check the returned count and the transaction outcome
   before treating rows as committed.
 
+### Streaming from a `DbDataReader`
+
+`WriteToServerStreamingAsync(DbDataReader, CancellationToken)` streams the
+remaining rows of a data reader through one external-table `INSERT` without
+buffering them:
+
+```csharp
+await using var sourceConnection = new NzConnection(sourceConnectionString);
+await using var targetConnection = new NzConnection(targetConnectionString);
+await sourceConnection.OpenAsync(cancellationToken);
+await targetConnection.OpenAsync(cancellationToken);
+
+await using var sourceCommand = sourceConnection.CreateCommand(
+    "SELECT ID, NAME, CREATED FROM ADMIN.SOURCE_TABLE");
+await using var sourceReader = await sourceCommand.ExecuteReaderAsync(cancellationToken);
+
+var bulk = targetConnection.CreateBulkCopy();
+bulk.DestinationTableName = "ADMIN.TARGET";
+int inserted = await bulk.WriteToServerStreamingAsync(sourceReader, cancellationToken);
+```
+
+- The source reader must belong to a **different connection** than the bulk
+  copy. A connection allows one active operation, so an `NzDataReader` opened on
+  the destination connection is rejected with `InvalidOperationException`
+  before any row is read; for other `DbDataReader` implementations this rule is
+  the caller's responsibility. When both connections come from the same pool,
+  `MaxPoolSize` must allow both sessions at once.
+- The reader stays owned by the caller: the bulk copy neither closes nor
+  disposes it, including after an error. Use the existing buffered
+  `WriteToServerAsync(DbDataReader, CancellationToken)` overload when source
+  and target must share one connection or row-by-row fallback is required.
+- When `StreamingColumnWidths` is set it must contain exactly `FieldCount`
+  entries and the declared widths are used as-is. Otherwise the widths are
+  derived from the reader schema before the first row is read:
+
+  | Source type | Derived width (formatted UTF-16 length) |
+  |---|---|
+  | `string` (CHAR/VARCHAR/NCHAR/NVARCHAR/TEXT) | declared character length (`DbColumn.ColumnSize`) |
+  | `bool` | 5 |
+  | `byte`, `sbyte` | 4 |
+  | `short` | 6 |
+  | `ushort` | 5 |
+  | `int` | 11 |
+  | `uint` | 10 |
+  | `long`, `ulong` | 20 |
+  | `decimal`, NUMERIC | precision + 1 for the sign + 1 for the decimal point when scale > 0 (40 when precision is unavailable) |
+  | `float`, `double` | 32 |
+  | `DateTime` (DATE, TIMESTAMP, TIMESTAMPTZ) | 26 |
+  | `DateOnly` | 10 |
+  | `TimeOnly`, `TimeSpan` (TIME) | 15 |
+  | `Guid` | 36 |
+  | `char` | 1 |
+
+  The schema is read through `DbColumn` (`ColumnSize`, `NumericPrecision`,
+  `NumericScale`, `DataType`) when the reader implements
+  `IDbColumnSchemaGenerator`; otherwise the field types from `GetFieldType`
+  are used for the fixed-width types.
+- Width derivation fails before the first `ReadAsync` with
+  `InvalidOperationException` when a string column has no bounded declared
+  length or its declared length exceeds 16,000, when a text-surfaced type has
+  no trustworthy bounded length (INTERVAL, TIMETZ, JSON/JSONB, arrays), when
+  the CLR type is unsupported (`byte[]`, `object`), or when the derived total
+  exceeds 64,000. The message names the column and suggests setting
+  `StreamingColumnWidths` explicitly, casting the column to a bounded character
+  type, or using the buffered overload. A closed reader, an empty column list,
+  and a `ColumnNames` count that differs from `FieldCount` are also rejected
+  before reading.
+- Validation happens before the first row is requested: `BulkInsert` and
+  `ExternalTableTransfers` must be enabled, `StreamingColumnWidths` and
+  `ColumnNames` must match the reader, and the same-connection guard runs
+  before `ReadAsync`. An empty reader sends no SQL and returns `0`.
+- Values are rendered with the same rules and limits as the
+  `IAsyncEnumerable` overload. A value wider than its column, an unsupported
+  value, a source failure or cancellation during `DATA` transfer throws and
+  invalidates and closes the destination session without sending `DONE` and
+  without retry; the source reader is left untouched. Returned count,
+  `StreamingProgress` and transaction outcome follow the same rules as the
+  other streaming overload.
+
 ## Value rendering
 
 Values are converted to the external-table text format using invariant culture:
@@ -172,12 +254,15 @@ tokens apply to both paths.
 
 - Binary/LOB values are not part of the text import format and use fallback.
 - Values containing characters below `0x20` other than tab, CR and LF use fallback.
-- The collection, `DataTable` and `DbDataReader` overloads buffer rows in
-  memory before transfer; this is intentional so column widths and fallback
-  eligibility can be determined up front. The `IAsyncEnumerable<object?>`
-  overload does not buffer rows, does not infer widths and has no row-by-row
-  fallback: set `StreamingColumnWidths` and only send values the text format
-  can represent.
+- The collection, `DataTable`, `IDataReader` and buffered
+  `WriteToServerAsync(DbDataReader)` overloads buffer rows in memory before
+  transfer; this is intentional so column widths and fallback eligibility can
+  be determined up front. The streaming overloads do not buffer rows, have no
+  row-by-row fallback and only send values the text format can represent: the
+  `IAsyncEnumerable<object?>` overload requires explicit
+  `StreamingColumnWidths`; `WriteToServerStreamingAsync(DbDataReader)` uses
+  explicit widths or a bounded reader schema. Columns wider than 16,000
+  characters need the buffered overload.
 - Server log payloads (`.nzlog` / `.nzbad`) are drained without creating local
   files during a bulk transfer, so a load failure is reported through the
   normal statement error.

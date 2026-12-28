@@ -71,6 +71,116 @@ public sealed class BulkCopyLiveTests
         Assert.False(await reader.ReadAsync(token));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task StreamingBulk_FromDbDataReader_UsesSchemaWidths()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var target = NewConnection();
+        await target.OpenAsync(token);
+        await using var source = NewConnection();
+        await source.OpenAsync(token);
+
+        using (var createSource = source.CreateCommand(
+            "CREATE TEMP TABLE CS_SOURCE_ROWS (ID INT, TXT NVARCHAR(80), AMOUNT NUMERIC(10,2), CREATED TIMESTAMP, ACTIVE BOOLEAN)"))
+        {
+            await createSource.ExecuteNonQueryAsync(token);
+        }
+        object?[][] rows =
+        [
+            [1, "one", 12.50m, new DateTime(2026, 11, 22, 13, 14, 15), true],
+            [2, "two\tlines\nand\\slash", null, null, false],
+            [3, "zażółć 😀", -0.01m, new DateTime(2024, 2, 29, 23, 59, 59), null]
+        ];
+        var sourceBulk = source.CreateBulkCopy();
+        sourceBulk.DestinationTableName = "CS_SOURCE_ROWS";
+        Assert.Equal(rows.Length, await sourceBulk.WriteToServerAsync(rows, token));
+
+        using (var createTarget = target.CreateCommand(
+            "CREATE TEMP TABLE CS_STREAM_READER (ID INT, TXT NVARCHAR(80), AMOUNT NUMERIC(10,2), CREATED TIMESTAMP, ACTIVE BOOLEAN)"))
+        {
+            await createTarget.ExecuteNonQueryAsync(token);
+        }
+
+        using var select = source.CreateCommand(
+            "SELECT ID, TXT, AMOUNT, CREATED, ACTIVE FROM CS_SOURCE_ROWS ORDER BY ID");
+        await using var reader = await select.ExecuteReaderAsync(token);
+        var copy = target.CreateBulkCopy();
+        copy.DestinationTableName = "CS_STREAM_READER";
+        var progress = new RowProgress();
+        copy.StreamingProgress = progress;
+
+        int inserted = await copy.WriteToServerStreamingAsync(reader, token);
+
+        Assert.Equal(rows.Length, inserted);
+        Assert.Equal(rows.Length, progress.Rows);
+        // The bulk copy does not close the source connection; the reader simply reached the end.
+        Assert.Equal(ConnectionState.Open, source.State);
+        using (var sourceCheck = source.CreateCommand("SELECT 42"))
+            Assert.Equal(42, await sourceCheck.ExecuteScalarAsync(token));
+
+        await using var verify = target.CreateCommand(
+            "SELECT ID, TXT, AMOUNT, CREATED, ACTIVE FROM CS_STREAM_READER ORDER BY ID");
+        await using var result = await verify.ExecuteReaderAsync(token);
+        Assert.True(await result.ReadAsync(token));
+        Assert.Equal(1, result.GetInt32(0));
+        Assert.Equal("one", result.GetString(1));
+        Assert.Equal(12.50m, result.GetDecimal(2));
+        Assert.Equal(new DateTime(2026, 11, 22, 13, 14, 15), result.GetDateTime(3));
+        Assert.True(result.GetBoolean(4));
+
+        Assert.True(await result.ReadAsync(token));
+        Assert.Equal(2, result.GetInt32(0));
+        Assert.Equal("two\tlines\nand\\slash", result.GetString(1));
+        Assert.True(await result.IsDBNullAsync(2, token));
+        Assert.True(await result.IsDBNullAsync(3, token));
+        Assert.False(result.GetBoolean(4));
+
+        Assert.True(await result.ReadAsync(token));
+        Assert.Equal(3, result.GetInt32(0));
+        Assert.Equal("zażółć 😀", result.GetString(1));
+        Assert.Equal(-0.01m, result.GetDecimal(2));
+        Assert.Equal(new DateTime(2024, 2, 29, 23, 59, 59), result.GetDateTime(3));
+        Assert.True(await result.IsDBNullAsync(4, token));
+        Assert.False(await result.ReadAsync(token));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task StreamingBulk_FromDbDataReader_BadRowClosesTargetAndKeepsSourceReaderOpen()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var target = NewConnection();
+        await target.OpenAsync(token);
+        await using var source = NewConnection();
+        await source.OpenAsync(token);
+
+        using (var createSource = source.CreateCommand("CREATE TEMP TABLE CS_SOURCE_BAD (TXT NVARCHAR(20))"))
+        {
+            await createSource.ExecuteNonQueryAsync(token);
+        }
+        var sourceBulk = source.CreateBulkCopy();
+        sourceBulk.DestinationTableName = "CS_SOURCE_BAD";
+        Assert.Equal(2, await sourceBulk.WriteToServerAsync([["abc"], ["too-wide-value"]], token));
+
+        using (var createTarget = target.CreateCommand("CREATE TEMP TABLE CS_STREAM_BAD_READER (TXT NVARCHAR(20))"))
+        {
+            await createTarget.ExecuteNonQueryAsync(token);
+        }
+
+        using var select = source.CreateCommand("SELECT TXT FROM CS_SOURCE_BAD");
+        await using var reader = await select.ExecuteReaderAsync(token);
+        var copy = target.CreateBulkCopy();
+        copy.DestinationTableName = "CS_STREAM_BAD_READER";
+        copy.StreamingColumnWidths.Add(5);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => copy.WriteToServerStreamingAsync(reader, token));
+        Assert.Equal(ConnectionState.Closed, target.State);
+        Assert.False(reader.IsClosed);
+
+        await target.OpenAsync(token);
+        using var check = target.CreateCommand("SELECT 42");
+        Assert.Equal(42, await check.ExecuteScalarAsync(token));
+    }
+
     private sealed class RowProgress : IProgress<int>
     {
         internal int Rows { get; private set; }

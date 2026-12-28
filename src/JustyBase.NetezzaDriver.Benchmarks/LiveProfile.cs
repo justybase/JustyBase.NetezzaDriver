@@ -161,6 +161,36 @@ internal static class LiveProfile
             Convert.ToInt64(r.GetValue(1)) != (long)count * (count - 1) / 2 || Convert.ToInt64(r.GetValue(2)) != count)
             throw new InvalidDataException("Streamed row verification failed.");
         Console.WriteLine($"stream rows={sent} rows/s={sent / sw.Elapsed.TotalSeconds:F0} allocated_B/row={(double)bytes / sent:F1}");
+
+        // Streaming from a DbDataReader on a separate source connection.
+        await using var sourceDb = new NzConnection(ConnectionString(false));
+        await sourceDb.OpenAsync(token);
+        using (var createSource = sourceDb.CreateCommand("CREATE TEMP TABLE CS_PROFILE_SOURCE (ID INT, TXT NVARCHAR(32))"))
+            await createSource.ExecuteNonQueryAsync(token);
+        var sourceBulk = sourceDb.CreateBulkCopy();
+        sourceBulk.DestinationTableName = "CS_PROFILE_SOURCE";
+        sourceBulk.StreamingColumnWidths.Add(10);
+        sourceBulk.StreamingColumnWidths.Add(32);
+        if (await sourceBulk.WriteToServerAsync(Rows(token), token) != count)
+            throw new InvalidDataException("Source table fill failed.");
+
+        cmd.CommandText = "CREATE TEMP TABLE CS_PROFILE_STREAM_READER (ID INT, TXT NVARCHAR(32))";
+        await cmd.ExecuteNonQueryAsync(token);
+        var readerBulk = db.CreateBulkCopy();
+        readerBulk.DestinationTableName = "CS_PROFILE_STREAM_READER";
+        using var select = sourceDb.CreateCommand("SELECT ID, TXT FROM CS_PROFILE_SOURCE");
+        await using var sourceReader = await select.ExecuteReaderAsync(token);
+        before = GC.GetTotalAllocatedBytes(true);
+        sw.Restart();
+        int readerSent = await readerBulk.WriteToServerStreamingAsync(sourceReader, token);
+        sw.Stop();
+        bytes = GC.GetTotalAllocatedBytes(true) - before;
+        cmd.CommandText = "SELECT COUNT(*), SUM(ID::BIGINT), COUNT(DISTINCT ID) FROM CS_PROFILE_STREAM_READER";
+        await using var rr = await cmd.ExecuteReaderAsync(token);
+        if (!await rr.ReadAsync(token) || readerSent != count || Convert.ToInt64(rr.GetValue(0)) != count ||
+            Convert.ToInt64(rr.GetValue(1)) != (long)count * (count - 1) / 2 || Convert.ToInt64(rr.GetValue(2)) != count)
+            throw new InvalidDataException("Reader-streamed row verification failed.");
+        Console.WriteLine($"stream-reader rows={readerSent} rows/s={readerSent / sw.Elapsed.TotalSeconds:F0} allocated_B/row={(double)bytes / readerSent:F1}");
     }
 
     private static async Task PoolAsync(int clients, CancellationToken token)

@@ -179,8 +179,10 @@ The driver deliberately focuses on the ADO.NET core. It does **not** include:
 - element-wise decoding for array and JSON/JSONB columns — they surface as
   raw payload text (JSON-family text is decoded UTF-8/Latin-9 automatically);
   cast or extract values in SQL;
-- automatic width inference for streaming bulk copy — set `StreamingColumnWidths`
-  before passing an asynchronous row source;
+- automatic width inference for `IAsyncEnumerable` streaming bulk copy — set
+  `StreamingColumnWidths` before passing an asynchronous row source;
+  `WriteToServerStreamingAsync(DbDataReader)` derives widths from a bounded
+  reader schema instead;
 - `CancellationToken` parameters on the `NzConnection.Meta` catalog helpers.
 
 A connection allows one active operation. Starting a second command while a
@@ -292,7 +294,11 @@ floating-point values or unsupported control characters) use row-by-row
 
 These overloads buffer rows in memory before transfer so the driver can infer
 external-column widths and determine whether fallback is required before
-starting the statement. External-table bulk copy is enabled by default. To
+starting the statement. Two streaming overloads avoid buffering:
+`WriteToServerAsync(IAsyncEnumerable<object?[]>)` (explicit widths) and
+`WriteToServerStreamingAsync(DbDataReader)` (explicit widths or a bounded
+reader schema, source reader on a separate connection); neither has row-by-row
+fallback. External-table bulk copy is enabled by default. To
 force row-by-row inserts, set `BulkInsert = false` in
 `NzConnectionStringBuilder` (or `BulkInsert=False` in the connection string).
 Setting `ExternalTableTransfers=false` refuses every server-requested
@@ -337,6 +343,26 @@ invalidates and closes the session without retry. Progress counts rows sent.
 Check the returned count and transaction outcome before treating rows as
 committed. If the connection fails after the final block, verify the target
 before retrying.
+
+For a `DbDataReader` on a separate connection, `WriteToServerStreamingAsync`
+streams its remaining rows through one external-table `INSERT`. When
+`StreamingColumnWidths` is empty, widths are derived from the reader schema
+before the first row is read (bounded character columns, numeric precision,
+and fixed-width CLR types); unbounded text, binary and unsupported types fail
+before reading with a message pointing to `StreamingColumnWidths` or the
+buffered overload. The reader is not closed by the bulk copy, and an
+`NzDataReader` on the destination connection is rejected up front.
+
+```csharp
+using var sourceCommand = sourceConnection.CreateCommand("SELECT ID, NAME FROM ADMIN.SOURCE_TABLE");
+await using var sourceReader = await sourceCommand.ExecuteReaderAsync(cancellationToken);
+var copy = targetConnection.CreateBulkCopy();
+copy.DestinationTableName = "ADMIN.TARGET";
+int inserted = await copy.WriteToServerStreamingAsync(sourceReader, cancellationToken);
+```
+
+See [`src/docs/bulk_copy.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/bulk_copy.md#streaming-from-a-dbdatareader)
+for the derivation table and validation rules.
 
 ### Ordinary external-table SQL
 

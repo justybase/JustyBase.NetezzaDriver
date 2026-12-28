@@ -21,6 +21,8 @@ public sealed class NzDataReader : DbDataReader, IDbColumnSchemaGenerator
     private readonly NzCommand _nzCommand;
     private readonly NzConnection _nzConnection;
 
+    internal NzConnection OwningConnection => _nzConnection;
+
     private bool _opened = true;
     private bool _needsToBeNextResultCalled;
     private bool _hasRows;

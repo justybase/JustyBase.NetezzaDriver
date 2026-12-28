@@ -52,9 +52,7 @@ public sealed class NzBulkCopy
     {
         ArgumentNullException.ThrowIfNull(rows);
         cancellationToken.ThrowIfCancellationRequested();
-        ValidateConnectionAndDestination();
-        if (!_connection.BulkInsertEnabled)
-            throw new InvalidOperationException("Streaming requires BulkInsert and ExternalTableTransfers.");
+        ValidateStreamingSetup();
         int[] widths = StreamingColumnWidths.ToArray();
         if (widths.Length == 0 || (_columnNames.Count != 0 && _columnNames.Count != widths.Length))
             throw new InvalidOperationException("Set StreamingColumnWidths for each source column.");
@@ -65,12 +63,110 @@ public sealed class NzBulkCopy
         if (!await source.MoveNextAsync().ConfigureAwait(false))
             return 0;
         cancellationToken.ThrowIfCancellationRequested();
+        return await ExecuteStreamingAsync(target, data, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Streams the remaining rows of a <see cref="DbDataReader"/> through a single
+    /// external-table INSERT without buffering the rows. Column widths come from
+    /// <see cref="StreamingColumnWidths"/> when it is set; otherwise they are
+    /// derived from the reader's column schema before the first row is read.
+    /// The reader must belong to a different connection than this bulk copy. It
+    /// stays owned by the caller and is not closed by this method.
+    /// An error during transfer closes the destination connection. No rows are retried.
+    /// </summary>
+    public async Task<int> WriteToServerStreamingAsync(
+        DbDataReader reader,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateStreamingSetup();
+        if (reader.IsClosed)
+            throw new InvalidOperationException("The source data reader is closed.");
+        if (reader is NzDataReader { OwningConnection: { } sourceConnection }
+            && ReferenceEquals(sourceConnection, _connection))
+        {
+            throw new InvalidOperationException(
+                "The source reader uses the destination connection. Open the source reader on a separate " +
+                "connection or use the buffered WriteToServerAsync(DbDataReader) overload.");
+        }
+        int columnCount = reader.FieldCount;
+        if (columnCount == 0)
+            throw new InvalidOperationException("The source data reader has no columns.");
+        if (_columnNames.Count != 0 && _columnNames.Count != columnCount)
+        {
+            throw new InvalidOperationException(
+                $"ColumnNames contains {_columnNames.Count} columns, but the source reader has {columnCount} fields.");
+        }
+
+        int[] widths;
+        if (StreamingColumnWidths.Count > 0)
+        {
+            if (StreamingColumnWidths.Count != columnCount)
+            {
+                throw new InvalidOperationException(
+                    $"StreamingColumnWidths contains {StreamingColumnWidths.Count} entries, but the source reader has {columnCount} fields.");
+            }
+            widths = StreamingColumnWidths.ToArray();
+        }
+        else
+        {
+            widths = BulkCopySchemaWidths.Derive(reader);
+        }
+
+        string target = BuildInsertTarget(columnCount);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await using var source = new DbDataReaderRowSource(reader, lifetime.Token);
+        var data = BulkInsertData.CreateStreaming(widths, source, lifetime, StreamingProgress);
+        if (!await source.MoveNextAsync().ConfigureAwait(false))
+            return 0;
+        cancellationToken.ThrowIfCancellationRequested();
+        return await ExecuteStreamingAsync(target, data, cancellationToken).ConfigureAwait(false);
+    }
+
+    private void ValidateStreamingSetup()
+    {
+        ValidateConnectionAndDestination();
+        if (!_connection.BulkInsertEnabled)
+            throw new InvalidOperationException("Streaming requires BulkInsert and ExternalTableTransfers.");
+    }
+
+    private async Task<int> ExecuteStreamingAsync(
+        string target,
+        BulkInsertData data,
+        CancellationToken cancellationToken)
+    {
         await using var command = (NzCommand)_connection.CreateCommand();
         int affected = await command.ExecuteBulkCopyAsync(BuildBulkInsertSql(target, data), data, cancellationToken)
             .ConfigureAwait(false);
         if (data.RowCount == 0)
             throw new NetezzaException("Server completed the statement without requesting the bulk data.");
         return affected >= 0 ? affected : data.RowCount;
+    }
+
+    private sealed class DbDataReaderRowSource(DbDataReader reader, CancellationToken cancellationToken)
+        : IAsyncEnumerator<object?[]>
+    {
+        // Reused for every row: the streaming encoder consumes the row before
+        // the next MoveNextAsync call.
+        private readonly object?[] _row = new object?[reader.FieldCount];
+
+        public object?[] Current => _row;
+
+        public async ValueTask<bool> MoveNextAsync()
+        {
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                return false;
+            for (int i = 0; i < _row.Length; i++)
+            {
+                object value = reader.GetValue(i);
+                _row[i] = value is DBNull ? null : value;
+            }
+            return true;
+        }
+
+        public ValueTask DisposeAsync() => default;
     }
 
     /// <summary>

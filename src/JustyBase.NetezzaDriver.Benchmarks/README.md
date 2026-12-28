@@ -20,8 +20,12 @@ dotnet run -c Release -f net10.0 --project src/JustyBase.NetezzaDriver.Benchmark
 dotnet run -c Release -f net10.0 --project src/JustyBase.NetezzaDriver.Benchmarks -- --live-profile --stress
 ```
 
-The first command streams a million rows into a session-local temporary
-table and checks count, unique IDs and sum. Pass `--read-only` to skip this.
+The first command runs a bulk-insert profile: a million rows are streamed
+into a session-local temporary table from an `IAsyncEnumerable` source, then
+the same million rows are copied through
+`WriteToServerStreamingAsync(DbDataReader)` from a temporary source table on a
+second connection; both phases verify count, unique IDs and sum. Pass
+`--read-only` to skip this.
 The scan uses JUST_DATA..FACTPRODUCTINVENTORY and JUST_DATA.PERF.EVENTS_400K.
 It runs 1,000 scalar calls and three measured scans per query after warm-up.
 The million-row scan uses UNION ALL to repeat the smaller fact table.
