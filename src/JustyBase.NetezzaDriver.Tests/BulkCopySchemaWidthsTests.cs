@@ -70,6 +70,22 @@ public sealed class BulkCopySchemaWidthsTests
     }
 
     [Fact]
+    public void Derive_UsesNumericFallbackWidthsWhenPrecisionIsMissing()
+    {
+        var reader = new SchemaReader(
+            [Nz("N", 1700, typeof(decimal)), new FakeColumn("D", typeof(decimal), scale: 2)],
+            [typeof(decimal), typeof(decimal)]);
+
+        Assert.Equal([39, 40], BulkCopySchemaWidths.Derive(reader));
+
+        var tooPrecise = new SchemaReader(
+            [Nz("N", 1700, typeof(decimal), precision: 20_000, scale: 0)],
+            [typeof(decimal)]);
+        var error = Assert.Throws<InvalidOperationException>(() => BulkCopySchemaWidths.Derive(tooPrecise));
+        Assert.Contains("precision", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Derive_RejectsUnboundedOversizedUnsupportedAndOverflowingColumns()
     {
         // String without a bounded length.
@@ -212,6 +228,37 @@ public sealed class BulkCopySchemaWidthsTests
             () => copy.WriteToServerStreamingAsync(closed));
         Assert.Contains("closed", error.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, closed.Reads);
+
+        copy.StreamingColumnWidths.Clear();
+        var zeroColumns = new SchemaReader([], [], []);
+        error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => copy.WriteToServerStreamingAsync(zeroColumns));
+        Assert.Contains("no columns", error.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, zeroColumns.Reads);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(
+            () => copy.WriteToServerStreamingAsync(null!));
+        Assert.Equal(queriesBefore, server.Queries.Count);
+    }
+
+    [Fact]
+    public async Task WriteToServerStreaming_DisabledTransfersRejectedBeforeReading()
+    {
+        var fixture = NzReplayFixture.LoadShipped("dimdate.nzreplay.gz");
+        await using var server = NzReplayServer.Start(fixture);
+        using var connection = new NzConnection(
+            $"Host=127.0.0.1;Port={server.Port};Database=JUST_DATA;User=replay;Password=replay;Timeout=5;BulkInsert=false");
+        connection.Open();
+        var copy = connection.CreateBulkCopy();
+        copy.DestinationTableName = "TARGET";
+        var reader = new SchemaReader([Nz("ID", 23, typeof(int))], [typeof(int)], [[1]]);
+        int queriesBefore = server.Queries.Count;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => copy.WriteToServerStreamingAsync(reader));
+
+        Assert.Contains("BulkInsert", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, reader.Reads);
         Assert.Equal(queriesBefore, server.Queries.Count);
     }
 
