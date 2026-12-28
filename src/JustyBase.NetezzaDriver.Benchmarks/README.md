@@ -87,8 +87,10 @@ cancelled read followed by a `SELECT 42` usability check, and 3% a dirty
 `SET CATALOG` statement that forces physical session replacement; `steady`
 runs only `SELECT 42`.
 
-Every sample records completed operations and rate, errors, timeouts,
-cancellations and rotations, p50/p95/p99/max checkout and operation latency
+Every sample records completed operations and rate, errors, session
+invalidations after a cancelled read (`faulted`, the caller must reconnect),
+timeouts, cancellations and rotations, p50/p95/p99/max checkout and operation
+latency
 from a lock-free histogram, pool total/idle/waiters/active, managed heap, GC
 heap size/fragmentation, total allocated bytes, Gen0/1/2 counts, working set,
 private memory and handle count. A forced compacting GC with a post-GC heap
@@ -107,8 +109,9 @@ The summary reports least-squares slopes after the first 10% of the run
 and the retained heap after the pool is cleared. Advisory acceptance
 thresholds: heap slope <= 1 MiB/h, working-set and private slope <= 2 MiB/h,
 handle slope <= 5/h, retained heap after clearing the pool <= max(2 MiB, 10%
-of baseline live heap), no unexpected errors or pool timeouts, pool total <=
-`MaxPoolSize`, last steady-window p95 <= 2x the first. Runs shorter than 10
+of baseline live heap), no unexpected errors, faulted sessions after a
+cancelled read or pool timeouts, pool total <= `MaxPoolSize`, last
+steady-window p95 <= 2x the first. Runs shorter than 10
 minutes report slope and latency-drift warnings as advisory. The process exits
 non-zero on warnings only with `--fail-on-warn`. The `pool-soak` GitHub
 workflow runs the same command manually on a self-hosted `netezza` runner and

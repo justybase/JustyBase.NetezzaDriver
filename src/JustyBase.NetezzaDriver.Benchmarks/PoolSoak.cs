@@ -174,7 +174,7 @@ internal static class PoolSoak
                 Console.WriteLine(
                     $"[{TimeSpan.FromSeconds(elapsed):hh\\:mm\\:ss}] completed={sample.Completed} " +
                     $"rate={sample.RatePerSecond:F1}/s err={sample.Errors} timeout={sample.Timeouts} " +
-                    $"cancel={sample.Cancels} p50={sample.OpP50Ms:F2}ms p95={sample.OpP95Ms:F2}ms " +
+                    $"cancel={sample.Cancels} faulted={sample.Faulted} p50={sample.OpP50Ms:F2}ms p95={sample.OpP95Ms:F2}ms " +
                     $"pool={sample.PoolTotal}/{sample.PoolIdle}/{sample.PoolWaiters} " +
                     $"heap={sample.ManagedHeapBytes / 1048576.0:F1}MB rss={sample.WorkingSetBytes / 1048576.0:F1}MB" +
                     (forcedGc ? " [forced GC]" : string.Empty));
@@ -231,6 +231,8 @@ internal static class PoolSoak
 
         if (state.TotalErrors > 0)
             warnings.Add($"{state.TotalErrors} unexpected error(s)");
+        if (state.TotalFaulted > 0)
+            warnings.Add($"{state.TotalFaulted} cancelled read(s) left the session unusable (reconnect required)");
         if (state.TotalTimeouts > 0)
             warnings.Add($"{state.TotalTimeouts} pool timeout(s)");
         if (state.MaxPoolTotal > options.MaxPoolSize)
@@ -264,6 +266,7 @@ internal static class PoolSoak
             options,
             state.TotalCompleted,
             state.TotalErrors,
+            state.TotalFaulted,
             state.TotalTimeouts,
             state.TotalCancels,
             state.TotalRotations,
@@ -521,10 +524,22 @@ internal static class PoolSoak
         if (cancelled)
             Interlocked.Increment(ref state.Cancels);
 
-        // The session must be usable after a cancelled read; otherwise the
-        // operation counts as an unexpected error.
-        await CheckScalarAsync(connection, token).ConfigureAwait(false);
+        // The session should be usable after a cancelled read. If the driver
+        // invalidated it (drain failed), the pool discards it on dispose; count
+        // that separately from unexpected errors.
+        try
+        {
+            await CheckScalarAsync(connection, token).ConfigureAwait(false);
+        }
+        catch (NetezzaException ex) when (IsReconnectRequired(ex))
+        {
+            Interlocked.Increment(ref state.Faulted);
+        }
     }
+
+    private static bool IsReconnectRequired(NetezzaException ex)
+        => ex.Message.Contains("cannot be reused", StringComparison.Ordinal)
+           || ex.Message.Contains("reconnect is required", StringComparison.Ordinal);
 
     private static void RecordError(SoakState state, Exception ex)
     {
@@ -578,7 +593,9 @@ internal static class PoolSoak
         state.MaxPoolWaiters = Math.Max(state.MaxPoolWaiters, poolWaiters);
 
         GCMemoryInfo gcInfo = GC.GetGCMemoryInfo();
-        long managedHeap = forcedGc ? GC.GetTotalMemory(true) : GC.GetTotalMemory(false);
+        long managedHeap = forcedGc
+            ? Math.Max(0, GC.GetTotalMemory(true))
+            : Math.Max(0, GC.GetTotalMemory(false));
         process.Refresh();
         int handles = 0;
         try
@@ -598,6 +615,7 @@ internal static class PoolSoak
             completed,
             rate,
             Interlocked.Read(ref state.Errors),
+            Interlocked.Read(ref state.Faulted),
             Interlocked.Read(ref state.Timeouts),
             Interlocked.Read(ref state.Cancels),
             Interlocked.Read(ref state.Rotations),
@@ -624,7 +642,7 @@ internal static class PoolSoak
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         GC.WaitForPendingFinalizers();
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-        return GC.GetTotalMemory(true);
+        return Math.Max(0, GC.GetTotalMemory(true));
     }
 
     private static double SlopePerHour(IReadOnlyList<(double X, double Y)> points)
@@ -675,6 +693,7 @@ internal static class PoolSoak
         internal LatencyHistogram OperationHistogram { get; } = new();
         internal long Completed;
         internal long Errors;
+        internal long Faulted;
         internal long Timeouts;
         internal long Cancels;
         internal long Rotations;
@@ -684,6 +703,7 @@ internal static class PoolSoak
 
         internal long TotalCompleted => Interlocked.Read(ref Completed);
         internal long TotalErrors => Interlocked.Read(ref Errors);
+        internal long TotalFaulted => Interlocked.Read(ref Faulted);
         internal long TotalTimeouts => Interlocked.Read(ref Timeouts);
         internal long TotalCancels => Interlocked.Read(ref Cancels);
         internal long TotalRotations => Interlocked.Read(ref Rotations);
@@ -784,6 +804,7 @@ internal static class PoolSoak
         long Completed,
         double RatePerSecond,
         long Errors,
+        long Faulted,
         long Timeouts,
         long Cancels,
         long Rotations,
@@ -813,7 +834,7 @@ internal static class PoolSoak
             sb.Append(
                 $"{{\"type\":\"sample\",\"ts\":{JsonString(TimestampUtc.ToString("O", CultureInfo.InvariantCulture))},\"index\":{Index}," +
                 $"\"elapsed_s\":{ElapsedSeconds:F3},\"phase\":{JsonString(Phase)},\"forced_gc\":{(ForcedGc ? "true" : "false")}," +
-                $"\"completed\":{Completed},\"rate_per_s\":{RatePerSecond:F2},\"errors\":{Errors},\"timeouts\":{Timeouts}," +
+                $"\"completed\":{Completed},\"rate_per_s\":{RatePerSecond:F2},\"errors\":{Errors},\"faulted\":{Faulted},\"timeouts\":{Timeouts}," +
                 $"\"cancels\":{Cancels},\"rotations\":{Rotations}," +
                 $"\"checkout_p50_ms\":{Checkout.P50Ms:F3},\"checkout_p95_ms\":{Checkout.P95Ms:F3},\"checkout_p99_ms\":{Checkout.P99Ms:F3},\"checkout_max_ms\":{Checkout.MaxMs:F3}," +
                 $"\"op_p50_ms\":{Operation.P50Ms:F3},\"op_p95_ms\":{Operation.P95Ms:F3},\"op_p99_ms\":{Operation.P99Ms:F3},\"op_max_ms\":{Operation.MaxMs:F3}," +
@@ -832,6 +853,7 @@ internal static class PoolSoak
         Options Options,
         long TotalCompleted,
         long TotalErrors,
+        long TotalFaulted,
         long TotalTimeouts,
         long TotalCancels,
         long TotalRotations,
@@ -861,7 +883,7 @@ internal static class PoolSoak
                 $"\"completed_utc\":{JsonString(CompletedUtc.ToString("O", CultureInfo.InvariantCulture))},\"duration_s\":{DurationSeconds:F1}," +
                 $"\"clients\":{Options.Clients},\"max_pool\":{Options.MaxPoolSize},\"pool\":{JsonString(Options.Pool)}," +
                 $"\"work_mix\":{JsonString(Options.WorkMix)},\"sample_seconds\":{Options.SampleInterval.TotalSeconds:F1}," +
-                $"\"total_completed\":{TotalCompleted},\"total_errors\":{TotalErrors},\"total_timeouts\":{TotalTimeouts}," +
+                $"\"total_completed\":{TotalCompleted},\"total_errors\":{TotalErrors},\"total_faulted\":{TotalFaulted},\"total_timeouts\":{TotalTimeouts}," +
                 $"\"total_cancels\":{TotalCancels},\"total_rotations\":{TotalRotations}," +
                 $"\"baseline_heap_bytes\":{BaselineHeapBytes},\"heap_with_idle_pool_bytes\":{HeapWithIdlePoolBytes}," +
                 $"\"heap_after_clear_bytes\":{HeapAfterClearBytes},\"retained_after_clear_bytes\":{RetainedAfterClearBytes}," +
@@ -893,7 +915,7 @@ internal static class PoolSoak
                 $"pool soak status={Status} duration={DurationSeconds:F0}s clients={Options.Clients} " +
                 $"pool={Options.Pool} maxPool={Options.MaxPoolSize} workMix={Options.WorkMix}");
             sb.AppendLine(
-                $"completed={TotalCompleted} errors={TotalErrors} timeouts={TotalTimeouts} " +
+                $"completed={TotalCompleted} errors={TotalErrors} faulted={TotalFaulted} timeouts={TotalTimeouts} " +
                 $"cancels={TotalCancels} rotations={TotalRotations}");
             sb.AppendLine(
                 $"heap baseline={BaselineHeapBytes / 1048576.0:F2} MiB with-idle-pool={HeapWithIdlePoolBytes / 1048576.0:F2} MiB " +

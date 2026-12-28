@@ -156,10 +156,12 @@ internal static class LiveProfile
         sw.Stop();
         long bytes = GC.GetTotalAllocatedBytes(true) - before;
         cmd.CommandText = "SELECT COUNT(*), SUM(ID::BIGINT), COUNT(DISTINCT ID) FROM CS_PROFILE_STREAM";
-        await using var r = await cmd.ExecuteReaderAsync(token);
-        if (!await r.ReadAsync(token) || sent != count || Convert.ToInt64(r.GetValue(0)) != count ||
-            Convert.ToInt64(r.GetValue(1)) != (long)count * (count - 1) / 2 || Convert.ToInt64(r.GetValue(2)) != count)
-            throw new InvalidDataException("Streamed row verification failed.");
+        using (var r = cmd.ExecuteReader())
+        {
+            if (!r.Read() || sent != count || Convert.ToInt64(r.GetValue(0)) != count ||
+                Convert.ToInt64(r.GetValue(1)) != (long)count * (count - 1) / 2 || Convert.ToInt64(r.GetValue(2)) != count)
+                throw new InvalidDataException("Streamed row verification failed.");
+        }
         Console.WriteLine($"stream rows={sent} rows/s={sent / sw.Elapsed.TotalSeconds:F0} allocated_B/row={(double)bytes / sent:F1}");
 
         // Streaming from a DbDataReader on a separate source connection.
@@ -186,10 +188,12 @@ internal static class LiveProfile
         sw.Stop();
         bytes = GC.GetTotalAllocatedBytes(true) - before;
         cmd.CommandText = "SELECT COUNT(*), SUM(ID::BIGINT), COUNT(DISTINCT ID) FROM CS_PROFILE_STREAM_READER";
-        await using var rr = await cmd.ExecuteReaderAsync(token);
-        if (!await rr.ReadAsync(token) || readerSent != count || Convert.ToInt64(rr.GetValue(0)) != count ||
-            Convert.ToInt64(rr.GetValue(1)) != (long)count * (count - 1) / 2 || Convert.ToInt64(rr.GetValue(2)) != count)
-            throw new InvalidDataException("Reader-streamed row verification failed.");
+        using (var rr = cmd.ExecuteReader())
+        {
+            if (!rr.Read() || readerSent != count || Convert.ToInt64(rr.GetValue(0)) != count ||
+                Convert.ToInt64(rr.GetValue(1)) != (long)count * (count - 1) / 2 || Convert.ToInt64(rr.GetValue(2)) != count)
+                throw new InvalidDataException("Reader-streamed row verification failed.");
+        }
         Console.WriteLine($"stream-reader rows={readerSent} rows/s={readerSent / sw.Elapsed.TotalSeconds:F0} allocated_B/row={(double)bytes / readerSent:F1}");
     }
 
