@@ -116,8 +116,9 @@ behaviour, not an error. See [Bulk inserts](bulk_copy.md).
 
 ## Catalog metadata calls fail or return nothing
 
-`NzConnection.Meta` is async-only, does not accept a `CancellationToken`, and
-runs commands on the connection, so it follows the one-operation rule. Some
+`NzConnection.Meta` is async-only (each method has a `CancellationToken`
+overload) and runs commands on the connection, so it follows the
+one-operation rule. Some
 catalog views are version-dependent; methods such as `GetQueryHistoryAsync`,
 `GetOrganizeColumnsAsync`, `GetTableKeysAsync`, `GetTableCommentAsync` and
 `GetTableOwnerAsync` return an empty result or `null` when the view is absent

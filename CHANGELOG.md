@@ -2,6 +2,18 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## Unreleased
+
+### Added
+
+- `CancellationToken` overloads for every `NzConnection.Meta` catalog helper.
+  Each new overload takes the original arguments in the same order plus a
+  trailing `CancellationToken`; the original signatures are unchanged, so the
+  addition is binary-compatible. Cancellation is threaded through the
+  underlying command/reader and through composite calls (`SearchObjectsAsync`,
+  DDL reconstruction and the batch DDL helpers, where cancellation is rethrown
+  instead of being reported as a per-object `Error`).
+
 ## 2.2.0
 
 ### Added

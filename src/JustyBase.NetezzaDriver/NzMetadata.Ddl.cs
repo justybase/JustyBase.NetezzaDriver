@@ -5,38 +5,44 @@ namespace JustyBase.NetezzaDriver;
 public sealed partial class NzMetadata
 {
     /// <summary>Get table ddl asynchronously.</summary>
-    public async Task<string> GetTableDdlAsync(string table, string? schema = null, string? database = null)
+    public Task<string> GetTableDdlAsync(string table, string? schema = null, string? database = null) => GetTableDdlAsync(table, schema, database, default);
+
+    /// <summary>Get table ddl asynchronously.</summary>
+    public async Task<string> GetTableDdlAsync(string table, string? schema, string? database, CancellationToken cancellationToken)
     {
         (schema, table) = NormalizeObjectName(table, schema);
         var columns = await GetDetailedColumnsAsync(QuoteIdentifier(table),
-            schema is null ? null : QuoteIdentifier(schema)).ConfigureAwait(false);
+            schema is null ? null : QuoteIdentifier(schema), cancellationToken).ConfigureAwait(false);
         if (columns.Count == 0) throw new ArgumentException($"Table {table} not found");
         schema ??= columns[0].Schema;
-        database ??= await GetCurrentDatabaseAsync().ConfigureAwait(false) ?? "UNKNOWN";
-        var distribution = await GetDistributionKeyAsync(table, schema).ConfigureAwait(false);
-        var organization = await GetOrganizeColumnsAsync(QuoteIdentifier(table), QuoteIdentifier(schema)).ConfigureAwait(false);
-        var keys = await GetTableKeysAsync(QuoteIdentifier(table), QuoteIdentifier(schema)).ConfigureAwait(false);
-        var comment = await GetTableCommentAsync(QuoteIdentifier(table), QuoteIdentifier(schema)).ConfigureAwait(false);
+        database ??= await GetCurrentDatabaseAsync(cancellationToken).ConfigureAwait(false) ?? "UNKNOWN";
+        var distribution = await GetDistributionKeyAsync(table, schema, cancellationToken).ConfigureAwait(false);
+        var organization = await GetOrganizeColumnsAsync(QuoteIdentifier(table), QuoteIdentifier(schema), cancellationToken).ConfigureAwait(false);
+        var keys = await GetTableKeysAsync(QuoteIdentifier(table), QuoteIdentifier(schema), cancellationToken).ConfigureAwait(false);
+        var comment = await GetTableCommentAsync(QuoteIdentifier(table), QuoteIdentifier(schema), cancellationToken).ConfigureAwait(false);
         return BuildTableDdl(database, schema, table, columns, distribution, organization, keys, comment);
     }
 
     /// <summary>Get view ddl asynchronously.</summary>
-    public async Task<string> GetViewDdlAsync(string view, string? schema = null, string? database = null)
+    public Task<string> GetViewDdlAsync(string view, string? schema = null, string? database = null) => GetViewDdlAsync(view, schema, database, default);
+
+    /// <summary>Get view ddl asynchronously.</summary>
+    public async Task<string> GetViewDdlAsync(string view, string? schema, string? database, CancellationToken cancellationToken)
     {
         (schema, view) = NormalizeObjectName(view, schema);
         var sql = $"SELECT schema, viewname, definition FROM _v_view WHERE viewname = {SqlStringLiteral(view)}";
         if (schema is not null) sql += $" AND schema = {SqlStringLiteral(schema)}";
         sql += " ORDER BY schema, viewname";
-        var rows = await ExecuteQueryAsync(sql, r => new ViewDdlRow(Text(r, 0)!, Text(r, 1)!, Text(r, 2))).ConfigureAwait(false);
+        var rows = await ExecuteQueryAsync(sql, r => new ViewDdlRow(Text(r, 0)!, Text(r, 1)!, Text(r, 2)), cancellationToken).ConfigureAwait(false);
         RequireUniqueSchema(rows.Select(row => row.Schema), view);
         var selected = (rows.Count > 0 ? rows[0] : null) ?? throw new ArgumentException($"View {view} not found");
         if (string.IsNullOrWhiteSpace(selected.Definition))
             throw new ArgumentException($"View {selected.Schema}.{view} has no definition");
-        database ??= await GetCurrentDatabaseAsync().ConfigureAwait(false) ?? "UNKNOWN";
+        database ??= await GetCurrentDatabaseAsync(cancellationToken).ConfigureAwait(false) ?? "UNKNOWN";
         var quotedView = QuoteIdentifier(view);
         var quotedSchema = QuoteIdentifier(selected.Schema);
-        var columns = await GetDetailedColumnsAsync(quotedView, quotedSchema).ConfigureAwait(false);
-        var comment = await GetTableCommentAsync(quotedView, quotedSchema).ConfigureAwait(false);
+        var columns = await GetDetailedColumnsAsync(quotedView, quotedSchema, cancellationToken).ConfigureAwait(false);
+        var comment = await GetTableCommentAsync(quotedView, quotedSchema, cancellationToken).ConfigureAwait(false);
         var name = Qualified(database, selected.Schema, view);
         var lines = new List<string>
         {
@@ -57,7 +63,10 @@ public sealed partial class NzMetadata
     }
 
     /// <summary>Get procedure ddl asynchronously.</summary>
-    public async Task<string> GetProcedureDdlAsync(string procedure, string? schema = null, string? database = null)
+    public Task<string> GetProcedureDdlAsync(string procedure, string? schema = null, string? database = null) => GetProcedureDdlAsync(procedure, schema, database, default);
+
+    /// <summary>Get procedure ddl asynchronously.</summary>
+    public async Task<string> GetProcedureDdlAsync(string procedure, string? schema, string? database, CancellationToken cancellationToken)
     {
         (schema, procedure) = NormalizeObjectName(procedure, schema);
         var column = procedure.Contains('(') ? "proceduresignature" : "procedure";
@@ -67,12 +76,12 @@ public sealed partial class NzMetadata
         sql += " ORDER BY proceduresignature";
         var rows = await ExecuteQueryAsync(sql, r => new ProcedureDdlRow(
             Text(r, 0)!, Text(r, 1)!, Text(r, 2), Text(r, 3), Text(r, 4),
-            r.IsDBNull(5) || Boolean(r, 5), Text(r, 6), Text(r, 7))).ConfigureAwait(false);
+            r.IsDBNull(5) || Boolean(r, 5), Text(r, 6), Text(r, 7)), cancellationToken).ConfigureAwait(false);
         RequireUniqueSchema(rows.Select(row => row.Schema), procedure);
         if (rows.Count > 1)
             throw new ArgumentException($"Procedure {procedure} has multiple overloads; pass its signature");
         var selected = (rows.Count > 0 ? rows[0] : null) ?? throw new ArgumentException($"Procedure {procedure} not found");
-        database ??= await GetCurrentDatabaseAsync().ConfigureAwait(false) ?? "UNKNOWN";
+        database ??= await GetCurrentDatabaseAsync(cancellationToken).ConfigureAwait(false) ?? "UNKNOWN";
         var arguments = selected.Arguments?.Trim() ?? "";
         var argumentsClause = arguments.Length == 0 ? "()"
             : arguments.StartsWith('(') && arguments.EndsWith(')') ? arguments : $"({arguments})";
@@ -97,21 +106,30 @@ public sealed partial class NzMetadata
 
     /// <summary>Get tables ddl asynchronously.</summary>
     public Task<IReadOnlyList<NzDdlBatchResult>> GetTablesDdlAsync(
-        string? schema = null, string? pattern = null, IReadOnlyList<string>? tables = null) =>
-        GetBatchDdlAsync(DdlKind.Table, schema, pattern, tables);
+        string? schema = null, string? pattern = null, IReadOnlyList<string>? tables = null) => GetTablesDdlAsync(schema, pattern, tables, default);
+
+    /// <summary>Get tables ddl asynchronously.</summary>
+    public Task<IReadOnlyList<NzDdlBatchResult>> GetTablesDdlAsync(string? schema, string? pattern, IReadOnlyList<string>? tables, CancellationToken cancellationToken) =>
+        GetBatchDdlAsync(DdlKind.Table, schema, pattern, tables, cancellationToken);
 
     /// <summary>Get views ddl asynchronously.</summary>
     public Task<IReadOnlyList<NzDdlBatchResult>> GetViewsDdlAsync(
-        string? schema = null, string? pattern = null, IReadOnlyList<string>? views = null) =>
-        GetBatchDdlAsync(DdlKind.View, schema, pattern, views);
+        string? schema = null, string? pattern = null, IReadOnlyList<string>? views = null) => GetViewsDdlAsync(schema, pattern, views, default);
+
+    /// <summary>Get views ddl asynchronously.</summary>
+    public Task<IReadOnlyList<NzDdlBatchResult>> GetViewsDdlAsync(string? schema, string? pattern, IReadOnlyList<string>? views, CancellationToken cancellationToken) =>
+        GetBatchDdlAsync(DdlKind.View, schema, pattern, views, cancellationToken);
 
     /// <summary>Get procedures ddl asynchronously.</summary>
     public Task<IReadOnlyList<NzDdlBatchResult>> GetProceduresDdlAsync(
-        string? schema = null, string? pattern = null, IReadOnlyList<string>? procedures = null) =>
-        GetBatchDdlAsync(DdlKind.Procedure, schema, pattern, procedures);
+        string? schema = null, string? pattern = null, IReadOnlyList<string>? procedures = null) => GetProceduresDdlAsync(schema, pattern, procedures, default);
+
+    /// <summary>Get procedures ddl asynchronously.</summary>
+    public Task<IReadOnlyList<NzDdlBatchResult>> GetProceduresDdlAsync(string? schema, string? pattern, IReadOnlyList<string>? procedures, CancellationToken cancellationToken) =>
+        GetBatchDdlAsync(DdlKind.Procedure, schema, pattern, procedures, cancellationToken);
 
     private async Task<IReadOnlyList<NzDdlBatchResult>> GetBatchDdlAsync(
-        DdlKind kind, string? schema, string? pattern, IReadOnlyList<string>? names)
+        DdlKind kind, string? schema, string? pattern, IReadOnlyList<string>? names, CancellationToken cancellationToken)
     {
         List<(string? Schema, string Name)> targets;
         if (names is not null)
@@ -131,7 +149,7 @@ public sealed partial class NzMetadata
             if (schema is not null) sql += $" AND schema = {SqlStringLiteral(schema)}";
             if (pattern is not null) sql += $" AND {column} LIKE {SqlStringLiteral(pattern)}";
             sql += $" ORDER BY schema, {selectedColumn}";
-            targets = (await ExecuteQueryAsync(sql, r => (Text(r, 0), Text(r, 1)!)).ConfigureAwait(false)).ToList();
+            targets = (await ExecuteQueryAsync(sql, r => (Text(r, 0), Text(r, 1)!), cancellationToken).ConfigureAwait(false)).ToList();
         }
         var result = new List<NzDdlBatchResult>(targets.Count);
         foreach (var (targetSchema, name) in targets)
@@ -142,11 +160,15 @@ public sealed partial class NzMetadata
                 var quotedSchema = targetSchema is null ? null : QuoteIdentifier(targetSchema);
                 var ddl = kind switch
                 {
-                    DdlKind.Table => await GetTableDdlAsync(quotedName, quotedSchema).ConfigureAwait(false),
-                    DdlKind.View => await GetViewDdlAsync(quotedName, quotedSchema).ConfigureAwait(false),
-                    _ => await GetProcedureDdlAsync(quotedName, quotedSchema).ConfigureAwait(false)
+                    DdlKind.Table => await GetTableDdlAsync(quotedName, quotedSchema, null, cancellationToken).ConfigureAwait(false),
+                    DdlKind.View => await GetViewDdlAsync(quotedName, quotedSchema, null, cancellationToken).ConfigureAwait(false),
+                    _ => await GetProcedureDdlAsync(quotedName, quotedSchema, null, cancellationToken).ConfigureAwait(false)
                 };
                 result.Add(new NzDdlBatchResult(targetSchema ?? "UNKNOWN", name, ddl, null));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception error)
             {
@@ -227,8 +249,11 @@ public sealed partial class NzMetadata
     }
 
     /// <summary>Get external table ddl asynchronously.</summary>
-    public async Task<string> GetExternalTableDdlAsync(
-        string table, string? schema = null, string? database = null)
+    public Task<string> GetExternalTableDdlAsync(
+        string table, string? schema = null, string? database = null) => GetExternalTableDdlAsync(table, schema, database, default);
+
+    /// <summary>Get external table ddl asynchronously.</summary>
+    public async Task<string> GetExternalTableDdlAsync(string table, string? schema, string? database, CancellationToken cancellationToken)
     {
         (schema, table) = NormalizeObjectName(table, schema);
         var fields = string.Join(", ", ExternalOptions.Select(option => $"E.{option.Column}"));
@@ -239,7 +264,7 @@ public sealed partial class NzMetadata
         var rows = await ExecuteQueryAsync(sql, r => new ExternalDdlRow(
             Text(r, 0)!, Text(r, 1)!, Text(r, 2),
             Enumerable.Range(0, ExternalOptions.Length)
-                .Select(index => r.IsDBNull(index + 3) ? null : r.GetValue(index + 3)).ToArray())).ConfigureAwait(false);
+                .Select(index => r.IsDBNull(index + 3) ? null : r.GetValue(index + 3)).ToArray()), cancellationToken).ConfigureAwait(false);
         RequireUniqueSchema(rows.Select(row => row.Schema), table);
         var selected = (rows.Count > 0 ? rows[0] : null) ?? throw new ArgumentException($"External table {table} not found");
         var layoutIndex = Array.FindIndex(ExternalOptions, option => option.Keyword == "LAYOUT");
@@ -257,19 +282,19 @@ public sealed partial class NzMetadata
                 var zones = await ExecuteQueryAsync(zoneSql, r => new ExternalLayoutZone(
                     Text(r, 0) ?? "", Text(r, 1) ?? "", Text(r, 2) ?? "", Text(r, 3) ?? "",
                     Text(r, 4) ?? "", Text(r, 5) ?? "", Text(r, 6) ?? "", Text(r, 7) ?? "",
-                    Text(r, 8) ?? "", Text(r, 9) ?? "", Text(r, 10) ?? "")).ConfigureAwait(false);
+                    Text(r, 8) ?? "", Text(r, 9) ?? "", Text(r, 10) ?? ""), cancellationToken).ConfigureAwait(false);
                 if (zones.Count != zoneCount)
                     throw new InvalidOperationException($"Cannot reconstruct external table LAYOUT: catalog reports {zoneCount} zones, but _V_EXTZONES returned {zones.Count}");
                 selected.Options[layoutIndex] = FormatExternalLayoutZones(zones);
             }
         }
-        database ??= await GetCurrentDatabaseAsync().ConfigureAwait(false) ?? "UNKNOWN";
+        database ??= await GetCurrentDatabaseAsync(cancellationToken).ConfigureAwait(false) ?? "UNKNOWN";
         var columnSql = "SELECT C.ATTNAME, C.FORMAT_TYPE, C.ATTNOTNULL"
             + " FROM _v_relation_column C JOIN _v_external E ON C.OBJID = E.RELID"
             + $" WHERE E.SCHEMA = {SqlStringLiteral(selected.Schema)}"
             + $" AND E.TABLENAME = {SqlStringLiteral(table)} ORDER BY C.ATTNUM";
         var columns = await ExecuteQueryAsync(columnSql, r => new ExternalColumn(
-            Text(r, 0)!, Text(r, 1)!, Boolean(r, 2))).ConfigureAwait(false);
+            Text(r, 0)!, Text(r, 1)!, Boolean(r, 2)), cancellationToken).ConfigureAwait(false);
         if (columns.Count == 0) throw new ArgumentException($"External table {selected.Schema}.{table} has no columns");
         var lines = new List<string>
         {
@@ -302,8 +327,11 @@ public sealed partial class NzMetadata
     }
 
     /// <summary>Get synonym ddl asynchronously.</summary>
-    public async Task<string> GetSynonymDdlAsync(
-        string synonym, string? schema = null, string? database = null)
+    public Task<string> GetSynonymDdlAsync(
+        string synonym, string? schema = null, string? database = null) => GetSynonymDdlAsync(synonym, schema, database, default);
+
+    /// <summary>Get synonym ddl asynchronously.</summary>
+    public async Task<string> GetSynonymDdlAsync(string synonym, string? schema, string? database, CancellationToken cancellationToken)
     {
         (schema, synonym) = NormalizeObjectName(synonym, schema);
         var sql = "SELECT schema, owner, synonym_name, refobjname, description, refdatabase, refschema"
@@ -311,10 +339,10 @@ public sealed partial class NzMetadata
         if (schema is not null) sql += $" AND schema = {SqlStringLiteral(schema)}";
         var rows = await ExecuteQueryAsync(sql, r => new SynonymDdlRow(
             Text(r, 0)!, Text(r, 1), Text(r, 2)!, Text(r, 3)!,
-            Text(r, 4), Text(r, 5), Text(r, 6))).ConfigureAwait(false);
+            Text(r, 4), Text(r, 5), Text(r, 6)), cancellationToken).ConfigureAwait(false);
         RequireUniqueSchema(rows.Select(row => row.Schema), synonym);
         var selected = (rows.Count > 0 ? rows[0] : null) ?? throw new ArgumentException($"Synonym {synonym} not found");
-        database ??= await GetCurrentDatabaseAsync().ConfigureAwait(false) ?? "UNKNOWN";
+        database ??= await GetCurrentDatabaseAsync(cancellationToken).ConfigureAwait(false) ?? "UNKNOWN";
         var parts = SplitIdentifierPath(selected.Reference);
         if (parts.Count == 1 && selected.RefDatabase is not null)
             parts.InsertRange(0, [selected.RefDatabase, selected.RefSchema ?? ""]);
