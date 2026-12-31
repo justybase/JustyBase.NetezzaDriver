@@ -2,6 +2,16 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## 2.2.1
+
+### Security
+
+- Fixed TLS hostname verification on Windows with `SslMode=VerifyFull` and
+  `SslCertFilePath`. The driver now checks the target host directly against
+  the server certificate on all platforms when hostname verification is enabled.
+  Upgrade to 2.2.1 or later. Thanks to @Zaneris for reporting this issue.
+  [GHSA-96hm-wrxx-6rmm](https://github.com/justybase/JustyBase.NetezzaDriver/security/advisories/GHSA-96hm-wrxx-6rmm)
+
 ## 2.2.0
 
 ### Added

@@ -547,6 +547,11 @@ var connection = new NzConnection(
 connection.Open();
 ```
 
+Use `verify-full` to verify the server identity. Starting in 2.2.1, the driver
+checks the target name directly against the certificate even when a custom
+CA bundle is configured. Use a DNS name or IP address listed in the certificate.
+Windows users with a custom CA bundle should upgrade to 2.2.1 or later.
+
 `SslCertFilePath` is a PEM bundle of trusted CA certificates, matching the
 `sslCerFilePath` option in the other drivers. `RejectUnauthorized=false` is
 available for private labs, but combining it with `verify-ca` or `verify-full`
