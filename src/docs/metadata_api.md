@@ -8,10 +8,11 @@ history and reconstructed DDL.
 All queries run against the **current connection's database**. Connect to the
 `SYSTEM` database for system-wide objects.
 
-The metadata API is **async-only** and currently does **not** accept a
-`CancellationToken`. Every call executes on the connection, so it also follows
-the one-operation rule: do not run metadata queries concurrently with another
-command or an open reader on the same connection.
+The metadata API is **async-only**. Every method also has an overload taking
+a trailing `CancellationToken`; the original signatures are unchanged. Every
+call executes on the connection, so it also follows the one-operation rule:
+do not run metadata queries concurrently with another command or an open
+reader on the same connection.
 
 ## Quick start
 
@@ -261,8 +262,9 @@ DataTable columns = connection.GetSchema("Columns", [null, "ADMIN", "SALES_2026"
 ## Notes
 
 - The typed `Meta` methods are async-only. Prefer calling them from async code; there is no
-  synchronous wrapper and no `CancellationToken` parameter yet. (The
-  synchronous `GetSchema()` collections above are the exception.)
+  synchronous wrapper. Each method has a trailing-`CancellationToken` overload
+  with the same arguments in the same order. (The synchronous `GetSchema()`
+  collections above are the exception.)
 - Each call uses `NzConnection.CreateCommand` internally and therefore follows
   the connection's command timeout, transaction state and one-operation rule.
 - The underlying queries target Netezza system views (`_v_database`,

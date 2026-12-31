@@ -8,7 +8,7 @@
 	<IsAotCompatible>true</IsAotCompatible>
 	<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 	<Title>ADO.NET driver for IBM Netezza</Title>
-	<Version>2.2.1</Version>
+	<Version>2.2.2</Version>
 	<Description>Pure managed ADO.NET driver for IBM Netezza Performance Server (NPS): synchronous and asynchronous queries, streaming, connection pooling, TLS, catalog metadata, timeouts and structured server diagnostics. No ODBC bridge or native client required.</Description>
 	<PackageProjectUrl>https://github.com/justybase/JustyBase.NetezzaDriver</PackageProjectUrl>
 	<PackageReadmeFile>README.md</PackageReadmeFile>
@@ -16,7 +16,7 @@
 	<RepositoryUrl>https://github.com/justybase/JustyBase.NetezzaDriver</RepositoryUrl>
 	<Authors>Krzysztof Duśko</Authors>
 	<PackageTags>netezza;nps;ado.net;database;sql;driver;dotnet</PackageTags>
-	<PackageReleaseNotes>Security update for Windows users of VerifyFull with SslCertFilePath. The driver now checks the TLS target host directly against the server certificate. Upgrade to 2.2.1. This release also includes the NzDataSource and streaming bulk copy additions described in the 2.2.0 changelog.</PackageReleaseNotes>
+	<PackageReleaseNotes>2.2.2 adds CancellationToken overloads to NzConnection.Meta catalog helpers, including object search and batch DDL reconstruction. Existing signatures remain available. Includes the 2.2.1 TLS security fix.</PackageReleaseNotes>
 	<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
 	 <!--<PackageLicenseFile>LICENSE</PackageLicenseFile>-->
 	<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>

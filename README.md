@@ -183,7 +183,6 @@ The driver deliberately focuses on the ADO.NET core. It does **not** include:
   `StreamingColumnWidths` before passing an asynchronous row source;
   `WriteToServerStreamingAsync(DbDataReader)` derives widths from a bounded
   reader schema instead;
-- `CancellationToken` parameters on the `NzConnection.Meta` catalog helpers.
 
 A connection allows one active operation. Starting a second command while a
 reader owns the connection throws `InvalidOperationException` instead of

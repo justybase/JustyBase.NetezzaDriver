@@ -64,41 +64,59 @@ public sealed record NzDdlBatchResult(string Schema, string Name, string Ddl, st
 public sealed partial class NzMetadata
 {
     /// <summary>Get current database asynchronously.</summary>
-    public async Task<string?> GetCurrentDatabaseAsync()
+    public Task<string?> GetCurrentDatabaseAsync() => GetCurrentDatabaseAsync(default);
+
+    /// <summary>Get current database asynchronously.</summary>
+    public async Task<string?> GetCurrentDatabaseAsync(CancellationToken cancellationToken)
     {
         await using var command = _connection.CreateCommand("SELECT current_catalog");
-        return (await command.ExecuteScalarAsync().ConfigureAwait(false))?.ToString();
+        return (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))?.ToString();
     }
 
     /// <summary>Get current schema asynchronously.</summary>
-    public async Task<string?> GetCurrentSchemaAsync()
+    public Task<string?> GetCurrentSchemaAsync() => GetCurrentSchemaAsync(default);
+
+    /// <summary>Get current schema asynchronously.</summary>
+    public async Task<string?> GetCurrentSchemaAsync(CancellationToken cancellationToken)
     {
         await using var command = _connection.CreateCommand("SELECT current_schema");
-        return (await command.ExecuteScalarAsync().ConfigureAwait(false))?.ToString();
+        return (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))?.ToString();
     }
 
     /// <summary>Get sequences asynchronously.</summary>
-    public Task<IReadOnlyList<NzSequenceInfo>> GetSequencesAsync(string? schema = null)
+    public Task<IReadOnlyList<NzSequenceInfo>> GetSequencesAsync(string? schema = null) => GetSequencesAsync(schema, default);
+
+    /// <summary>Get sequences asynchronously.</summary>
+    public Task<IReadOnlyList<NzSequenceInfo>> GetSequencesAsync(string? schema, CancellationToken cancellationToken)
     {
         var sql = "SELECT schema, seqname, owner, objid FROM _v_sequence WHERE seqname IS NOT NULL";
         if (schema is not null) sql += $" AND schema = {SqlStringLiteral(schema)}";
         sql += " ORDER BY schema, seqname";
         return ExecuteQueryAsync(sql, r => new NzSequenceInfo(
-            Text(r, 0)!, Text(r, 1)!, Text(r, 2), Number(r, 3)));
+            Text(r, 0)!, Text(r, 1)!, Text(r, 2), Number(r, 3)), cancellationToken);
     }
 
     /// <summary>Get users asynchronously.</summary>
-    public Task<IReadOnlyList<NzUserInfo>> GetUsersAsync() =>
+    public Task<IReadOnlyList<NzUserInfo>> GetUsersAsync() => GetUsersAsync(default);
+
+    /// <summary>Get users asynchronously.</summary>
+    public Task<IReadOnlyList<NzUserInfo>> GetUsersAsync(CancellationToken cancellationToken) =>
         ExecuteQueryAsync("SELECT username, objid FROM _v_user ORDER BY username",
-            r => new NzUserInfo(Text(r, 0)!, Number(r, 1)));
+            r => new NzUserInfo(Text(r, 0)!, Number(r, 1)), cancellationToken);
 
     /// <summary>Get groups asynchronously.</summary>
-    public Task<IReadOnlyList<NzGroupInfo>> GetGroupsAsync() =>
+    public Task<IReadOnlyList<NzGroupInfo>> GetGroupsAsync() => GetGroupsAsync(default);
+
+    /// <summary>Get groups asynchronously.</summary>
+    public Task<IReadOnlyList<NzGroupInfo>> GetGroupsAsync(CancellationToken cancellationToken) =>
         ExecuteQueryAsync("SELECT groupname, objid FROM _v_group ORDER BY groupname",
-            r => new NzGroupInfo(Text(r, 0)!, Number(r, 1)));
+            r => new NzGroupInfo(Text(r, 0)!, Number(r, 1)), cancellationToken);
 
     /// <summary>Get query history asynchronously.</summary>
-    public async Task<IReadOnlyList<NzQueryHistoryInfo>> GetQueryHistoryAsync(int limit = 100, string? username = null)
+    public Task<IReadOnlyList<NzQueryHistoryInfo>> GetQueryHistoryAsync(int limit = 100, string? username = null) => GetQueryHistoryAsync(limit, username, default);
+
+    /// <summary>Get query history asynchronously.</summary>
+    public async Task<IReadOnlyList<NzQueryHistoryInfo>> GetQueryHistoryAsync(int limit, string? username, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(limit);
         var sql = "SELECT qh_sessionid, qh_user, qh_database, qh_sql, qh_tsubmit, qh_tstart, qh_resrows FROM _v_qryhist WHERE 1=1";
@@ -108,7 +126,7 @@ public sealed partial class NzMetadata
         {
             return await ExecuteQueryAsync(sql, r => new NzQueryHistoryInfo(
                 Number(r, 0), Text(r, 1), Text(r, 2), Text(r, 3),
-                Text(r, 4), Text(r, 5), Number(r, 6))).ConfigureAwait(false);
+                Text(r, 4), Text(r, 5), Number(r, 6)), cancellationToken).ConfigureAwait(false);
         }
         catch (NetezzaException error) when (error.SqlState == "42P01")
         {
@@ -117,8 +135,11 @@ public sealed partial class NzMetadata
     }
 
     /// <summary>Get detailed columns asynchronously.</summary>
-    public async Task<IReadOnlyList<NzDetailedColumnInfo>> GetDetailedColumnsAsync(
-        string table, string? schema = null)
+    public Task<IReadOnlyList<NzDetailedColumnInfo>> GetDetailedColumnsAsync(
+        string table, string? schema = null) => GetDetailedColumnsAsync(table, schema, default);
+
+    /// <summary>Get detailed columns asynchronously.</summary>
+    public async Task<IReadOnlyList<NzDetailedColumnInfo>> GetDetailedColumnsAsync(string table, string? schema, CancellationToken cancellationToken)
     {
         (schema, table) = NormalizeObjectName(table, schema);
         var sql = "SELECT schema, attname, attnum, format_type, attnotnull, coldefault, description "
@@ -127,14 +148,17 @@ public sealed partial class NzMetadata
         sql += " ORDER BY attnum";
         var rows = await ExecuteQueryAsync(sql, r => new NzDetailedColumnInfo(
             Text(r, 0)!, Text(r, 1)!, Convert.ToInt32(r.GetValue(2), CultureInfo.InvariantCulture),
-            Text(r, 3)!, Boolean(r, 4), Text(r, 5), Text(r, 6))).ConfigureAwait(false);
+            Text(r, 3)!, Boolean(r, 4), Text(r, 5), Text(r, 6)), cancellationToken).ConfigureAwait(false);
         if (schema is null && rows.Select(row => row.Schema).Distinct(StringComparer.Ordinal).Skip(1).Any())
             throw new ArgumentException($"Table {table} exists in several schemas; pass schema explicitly");
         return rows;
     }
 
     /// <summary>Get organize columns asynchronously.</summary>
-    public async Task<IReadOnlyList<string>> GetOrganizeColumnsAsync(string table, string? schema = null)
+    public Task<IReadOnlyList<string>> GetOrganizeColumnsAsync(string table, string? schema = null) => GetOrganizeColumnsAsync(table, schema, default);
+
+    /// <summary>Get organize columns asynchronously.</summary>
+    public async Task<IReadOnlyList<string>> GetOrganizeColumnsAsync(string table, string? schema, CancellationToken cancellationToken)
     {
         (schema, table) = NormalizeObjectName(table, schema);
         var sql = $"SELECT attname FROM _v_table_organize_column WHERE tablename = {SqlStringLiteral(table)}";
@@ -142,7 +166,7 @@ public sealed partial class NzMetadata
         sql += " ORDER BY orgseqno";
         try
         {
-            return await ExecuteQueryAsync(sql, r => Text(r, 0)!).ConfigureAwait(false);
+            return await ExecuteQueryAsync(sql, r => Text(r, 0)!, cancellationToken).ConfigureAwait(false);
         }
         catch (NetezzaException error) when (error.SqlState == "42P01")
         {
@@ -151,8 +175,11 @@ public sealed partial class NzMetadata
     }
 
     /// <summary>Get table keys asynchronously.</summary>
-    public async Task<IReadOnlyList<NzTableKeyInfo>> GetTableKeysAsync(
-        string table, string? schema = null)
+    public Task<IReadOnlyList<NzTableKeyInfo>> GetTableKeysAsync(
+        string table, string? schema = null) => GetTableKeysAsync(table, schema, default);
+
+    /// <summary>Get table keys asynchronously.</summary>
+    public async Task<IReadOnlyList<NzTableKeyInfo>> GetTableKeysAsync(string table, string? schema, CancellationToken cancellationToken)
     {
         (schema, table) = NormalizeObjectName(table, schema);
         var sql = "SELECT constraintname, contype, attname, pkdatabase, pkschema, pkrelation, "
@@ -164,7 +191,7 @@ public sealed partial class NzMetadata
         {
             rows = await ExecuteQueryAsync(sql, r => new KeyRow(
                 Text(r, 0)!, Text(r, 1)!, Text(r, 2), Text(r, 3),
-                Text(r, 4), Text(r, 5), Text(r, 6), Text(r, 7), Text(r, 8))).ConfigureAwait(false);
+                Text(r, 4), Text(r, 5), Text(r, 6), Text(r, 7), Text(r, 8)), cancellationToken).ConfigureAwait(false);
         }
         catch (NetezzaException error) when (error.SqlState == "42P01")
         {
@@ -188,7 +215,10 @@ public sealed partial class NzMetadata
     }
 
     /// <summary>Get table comment asynchronously.</summary>
-    public async Task<string?> GetTableCommentAsync(string table, string? schema = null)
+    public Task<string?> GetTableCommentAsync(string table, string? schema = null) => GetTableCommentAsync(table, schema, default);
+
+    /// <summary>Get table comment asynchronously.</summary>
+    public async Task<string?> GetTableCommentAsync(string table, string? schema, CancellationToken cancellationToken)
     {
         (schema, table) = NormalizeObjectName(table, schema);
         var where = $"objname = {SqlStringLiteral(table)}";
@@ -199,7 +229,7 @@ public sealed partial class NzMetadata
             {
                 var rows = await ExecuteQueryAsync(
                     $"SELECT description FROM _v_object_data WHERE {where}{suffix}",
-                    r => Text(r, 0)).ConfigureAwait(false);
+                    r => Text(r, 0), cancellationToken).ConfigureAwait(false);
                 var comment = rows.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
                 if (comment is not null) return comment;
             }
@@ -212,14 +242,17 @@ public sealed partial class NzMetadata
     }
 
     /// <summary>Get table owner asynchronously.</summary>
-    public async Task<string?> GetTableOwnerAsync(string table, string? schema = null)
+    public Task<string?> GetTableOwnerAsync(string table, string? schema = null) => GetTableOwnerAsync(table, schema, default);
+
+    /// <summary>Get table owner asynchronously.</summary>
+    public async Task<string?> GetTableOwnerAsync(string table, string? schema, CancellationToken cancellationToken)
     {
         (schema, table) = NormalizeObjectName(table, schema);
         var sql = $"SELECT owner FROM _v_table WHERE tablename = {SqlStringLiteral(table)}";
         if (schema is not null) sql += $" AND schema = {SqlStringLiteral(schema)}";
         try
         {
-            var owners = await ExecuteQueryAsync(sql, r => Text(r, 0)).ConfigureAwait(false);
+            var owners = await ExecuteQueryAsync(sql, r => Text(r, 0), cancellationToken).ConfigureAwait(false);
             return owners.Count > 0 ? owners[0] : null;
         }
         catch (NetezzaException error) when (error.SqlState == "42P01")
