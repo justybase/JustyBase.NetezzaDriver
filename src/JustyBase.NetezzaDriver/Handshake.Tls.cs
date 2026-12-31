@@ -341,7 +341,7 @@ internal sealed partial class Handshake
             suite);
     }
 
-    private bool UserCertificateValidationCallback(
+    internal bool UserCertificateValidationCallback(
         object sender,
         X509Certificate? certificate,
         X509Chain? chain,
@@ -365,22 +365,38 @@ internal sealed partial class Handshake
             return false;
         }
 
-        if (_verifyHostname
-            && (sslPolicyErrors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0)
+        // SslStream owns the peer certificate. Dispose only a conversion we created.
+        using var converted = certificate is X509Certificate2 ? null : new X509Certificate2(certificate);
+        var peer = converted ?? (X509Certificate2)certificate;
+
+        if (_verifyHostname)
         {
-            _logger?.LogError(
-                "TLS server certificate does not match host '{Host}'.",
-                _tlsTargetHost);
-            _certificateError = DescribeCertificateProblem(certificate, sslPolicyErrors);
-            return false;
+            // Windows can report only a chain error even when the name is wrong.
+            // Rebuilding trust against a PEM file does not validate the endpoint.
+            try
+            {
+                if ((sslPolicyErrors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0
+                    || !peer.MatchesHostname(_tlsTargetHost))
+                {
+                    _logger?.LogError("TLS server certificate does not match host '{Host}'.", _tlsTargetHost);
+                    _certificateError = DescribeCertificateProblem(peer, SslPolicyErrors.RemoteCertificateNameMismatch);
+                    return false;
+                }
+            }
+            catch (Exception ex) when (ex is ArgumentException or CryptographicException)
+            {
+                _logger?.LogError(ex, "Cannot validate TLS certificate for host '{Host}'.", _tlsTargetHost);
+                _certificateError = $"unable to verify the certificate for host '{_tlsTargetHost}'";
+                return false;
+            }
         }
 
         X509Certificate2Collection caCertificates = GetCaCertificates();
         if (caCertificates.Count > 0)
         {
-            bool trusted = ValidateWithCustomTrust(certificate, caCertificates);
+            bool trusted = ValidateWithCustomTrust(peer, caCertificates);
             if (!trusted)
-                _certificateError = DescribeCertificateProblem(certificate, sslPolicyErrors);
+                _certificateError = DescribeCertificateProblem(peer, SslPolicyErrors.RemoteCertificateChainErrors);
             return trusted;
         }
 
@@ -396,7 +412,7 @@ internal sealed partial class Handshake
                     _logger?.LogError("ValidateServerCertificate {Message}", item.StatusInformation);
                 }
             }
-            _certificateError = DescribeCertificateProblem(certificate, sslPolicyErrors);
+            _certificateError = DescribeCertificateProblem(peer, SslPolicyErrors.RemoteCertificateChainErrors);
             return false;
         }
 
@@ -408,11 +424,10 @@ internal sealed partial class Handshake
     // SAN DNS/IP names when the mismatch is a name problem, the expiry date
     // only when the certificate is actually expired, and a pointer at
     // SslCertFilePath for untrusted chains.
-    private string DescribeCertificateProblem(X509Certificate certificate, SslPolicyErrors sslPolicyErrors)
+    private string DescribeCertificateProblem(X509Certificate2 cert, SslPolicyErrors sslPolicyErrors)
     {
         try
         {
-            using var cert = certificate as X509Certificate2 ?? new X509Certificate2(certificate);
             var parts = new List<string>();
 
             if ((sslPolicyErrors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0)
@@ -427,8 +442,7 @@ internal sealed partial class Handshake
                     $"(DNS names: {(dnsNames.Length > 0 ? dnsNames : "<none>")}; IP addresses: {(ipAddresses.Length > 0 ? ipAddresses : "<none>")})");
             }
 
-            if ((sslPolicyErrors & SslPolicyErrors.RemoteCertificateChainErrors) != 0
-                || _sslCerFilePath is not null)
+            if ((sslPolicyErrors & SslPolicyErrors.RemoteCertificateChainErrors) != 0)
             {
                 parts.Add(_sslCerFilePath is null
                     ? "the certificate chain is not trusted; set SslCertFilePath to the appliance CA PEM file"
@@ -451,11 +465,9 @@ internal sealed partial class Handshake
     }
 
     private bool ValidateWithCustomTrust(
-        X509Certificate certificate,
+        X509Certificate2 serverCertificate,
         X509Certificate2Collection caCertificates)
     {
-        using var serverCertificate = certificate as X509Certificate2
-            ?? new X509Certificate2(certificate);
         using var customChain = new X509Chain();
         customChain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         customChain.ChainPolicy.CustomTrustStore.AddRange(caCertificates);
