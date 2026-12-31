@@ -84,8 +84,35 @@ public sealed class TlsHandshakeTests
         stream.Dispose();
     }
 
-    [Fact]
-    public async Task VerifyFull_RejectsHostNameMismatch()
+    [Theory]
+    [InlineData("localhost", SslPolicyErrors.RemoteCertificateChainErrors, true)]
+    [InlineData("localhost", SslPolicyErrors.RemoteCertificateNameMismatch, false)]
+    [InlineData("other.example", SslPolicyErrors.RemoteCertificateChainErrors, false)]
+    [InlineData("other.example", SslPolicyErrors.None, false)]
+    [InlineData("bad host", SslPolicyErrors.None, false)]
+    [InlineData("db.example.org", SslPolicyErrors.None, true)]
+    [InlineData("x.db.example.org", SslPolicyErrors.None, false)]
+    [InlineData("192.0.2.1", SslPolicyErrors.None, true)]
+    [InlineData("192.0.2.2", SslPolicyErrors.None, false)]
+    [InlineData("[2001:db8::1]", SslPolicyErrors.None, true)]
+    [InlineData("[2001:db8::2]", SslPolicyErrors.None, false)]
+    public void VerifyFull_ChecksTargetIndependentlyOfPlatformFlags(
+        string target, SslPolicyErrors errors, bool expected)
+    {
+        using var material = TlsTestCertificate.Create(includeSan: true);
+        using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        var handshake = new Handshake(socket, Stream.Null, "127.0.0.1", material.CaPath,
+            loggerFactory: null, verifyHostname: true, sslTargetHost: target);
+
+        Assert.Equal(expected, handshake.UserCertificateValidationCallback(
+            this, material.ServerCertificate, null, errors));
+        Assert.NotEmpty(material.ServerCertificate.Subject);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task VerifyFull_RejectsHostNameMismatch(bool useAsync)
     {
         using var material = TlsTestCertificate.Create();
         await using var server = StartServer(material.ServerCertificate);
@@ -101,8 +128,13 @@ public sealed class TlsHandshakeTests
             rejectUnauthorized: true,
             verifyHostname: true);
 
-        Assert.ThrowsAny<Exception>(() => handshake.Startup(
-            "db", SecurityLevelCode.OnlySecuredSession, "u", "p", pgOptions: null));
+        var error = useAsync
+            ? await Assert.ThrowsAsync<NetezzaException>(() => handshake.StartupAsync(
+                "db", SecurityLevelCode.OnlySecuredSession, "u", "p", pgOptions: null))
+            : Assert.Throws<NetezzaException>(() => handshake.Startup(
+                "db", SecurityLevelCode.OnlySecuredSession, "u", "p", pgOptions: null));
+        Assert.Contains("host '127.0.0.1' does not match", error.Message);
+        Assert.DoesNotContain("configured CA PEM", error.Message);
     }
 
     [Fact]
@@ -277,7 +309,7 @@ public sealed class TlsHandshakeTests
         public required X509Certificate2 ServerCertificate { get; init; }
         public required string CaPath { get; init; }
 
-        public static TlsTestCertificate Create(bool serverAuthEku = true)
+        public static TlsTestCertificate Create(bool serverAuthEku = true, bool includeSan = false)
         {
             DateTimeOffset notBefore = DateTimeOffset.UtcNow.AddDays(-1);
             DateTimeOffset notAfter = DateTimeOffset.UtcNow.AddYears(1);
@@ -315,6 +347,16 @@ public sealed class TlsHandshakeTests
                         new(serverAuthEku ? "1.3.6.1.5.5.7.3.1" : "1.3.6.1.5.5.7.3.2"),
                     },
                     critical: false));
+
+            if (includeSan)
+            {
+                var san = new SubjectAlternativeNameBuilder();
+                san.AddDnsName("localhost");
+                san.AddDnsName("*.example.org");
+                san.AddIpAddress(IPAddress.Parse("192.0.2.1"));
+                san.AddIpAddress(IPAddress.Parse("2001:db8::1"));
+                serverRequest.CertificateExtensions.Add(san.Build());
+            }
 
             byte[] serial = new byte[8];
             RandomNumberGenerator.Fill(serial);
