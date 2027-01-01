@@ -111,7 +111,7 @@ while (await reader.ReadAsync())
 | TLS / certificate validation | ✅ | `sslmode=disable/prefer/require/verify-ca/verify-full` |
 | Binary text encoding | ✅ | `CharVarcharEncoding=latin1/latin9/utf8` for DBOS `CHAR`/`VARCHAR` |
 | Streaming rows | ✅ | Reader and mapped async enumeration |
-| Bulk copy | ✅ | `NzBulkCopy` uses the external-table protocol with row-by-row fallback |
+| Bulk copy | ✅ | `NzBulkCopy` uses the external-table protocol with row-by-row fallback, streaming and optional load-log diagnostics |
 | Structured server errors | ✅ | SQLSTATE, severity, detail, hint, raw response |
 | AOT compatibility | ✅ | `IsAotCompatible=true` |
 | Netezza data types | ✅ | Numeric, text, temporal, interval, bytea and more |
@@ -362,6 +362,41 @@ int inserted = await copy.WriteToServerStreamingAsync(sourceReader, cancellation
 
 See [`src/docs/bulk_copy.md`](https://github.com/justybase/JustyBase.NetezzaDriver/blob/master/src/docs/bulk_copy.md#streaming-from-a-dbdatareader)
 for the derivation table and validation rules.
+
+### Results, warnings and notifications
+
+The `WriteToServerWithResult` / `WriteToServerWithResultAsync` overloads (and
+their streaming counterparts) return an `NzBulkCopyResult` with rows sent and
+inserted, rejected count, parsed bad-record warnings from the server `.nzlog`
+and metadata of the received `.nzlog`/`.nzbad`/`.nzstats` files. The legacy
+`int`-returning overloads keep the previous drain-only behavior unless
+`MaxErrors` is set. Capture is bounded by `MaxCapturedWarnings` (default 1000)
+and `MaxCapturedLogBytes` (default 1 MiB); raw rejected-record contents are
+never retained.
+
+```csharp
+var bulk = connection.CreateBulkCopy();
+bulk.DestinationTableName = "ADMIN.TARGET";
+bulk.ColumnNames.Add("ID");
+bulk.ColumnNames.Add("NAME");
+bulk.MaxErrors = 10; // skip up to 10 bad rows instead of failing the load
+bulk.NotifyAfter = 100_000;
+bulk.RowsCopied += (_, e) => Console.WriteLine($"rows: {e.RowsCopied}");
+
+var result = await bulk.WriteToServerWithResultAsync(rows, cancellationToken);
+Console.WriteLine($"{result.RowsInserted}/{result.RowsSent} rows, {result.Rejected} rejected");
+foreach (var warning in result.Warnings)
+    Console.WriteLine($"row {warning.RowNumber}, column {warning.ColumnName}: {warning.Message}");
+```
+
+`MaxErrors` reads the target column types from the catalog, formats values for
+the target type (`BOOLEAN` as `1`/`0`, `DateTime` for `DATE` as date-only,
+positional floating-point text for `NUMERIC`/`DECIMAL`) and sends
+`MAXERRORS MaxErrors + 1`. `NotifyAfter` + `RowsCopied` follow the other
+ADO.NET bulk-copy APIs, with `Abort` to stop an in-flight transfer (the
+connection is then faulted and must be reopened). `BulkCopyTimeout` overrides
+the command timeout for one bulk operation. A failed load exposes the same
+warnings and actual `RowsSent` through `NetezzaException`.
 
 ### Ordinary external-table SQL
 

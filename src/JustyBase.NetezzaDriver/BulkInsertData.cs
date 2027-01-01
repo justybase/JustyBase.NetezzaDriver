@@ -200,28 +200,38 @@ internal sealed partial class BulkInsertData
         }
 
         var encodedRows = new List<byte[]>(renderedRows.Count);
+        byte[]? rowBuffer = columnEncodings is not null ? new byte[MaxVarcharBytes] : null;
         foreach (var row in renderedRows)
         {
             if (columnEncodings is not null)
             {
-                // Field texts are already escaped; encode each column in its own encoding.
-                using var rowStream = new MemoryStream();
+                // Field texts are already escaped; encode each column in its own
+                // encoding into one reusable row buffer, then retain the exact row.
+                int used = 0;
                 for (int column = 0; column < row.Length; column++)
                 {
                     if (column > 0)
-                        rowStream.WriteByte((byte)'\t');
+                        rowBuffer![used++] = (byte)'\t';
                     if (row[column] is null)
                     {
-                        rowStream.Write(NullFieldBytes, 0, NullFieldBytes.Length);
+                        if (used + NullFieldBytes.Length > rowBuffer!.Length)
+                            return null;
+                        NullFieldBytes.CopyTo(rowBuffer.AsSpan(used));
+                        used += NullFieldBytes.Length;
                     }
                     else
                     {
                         byte[] fieldBytes = columnEncodings[column].GetBytes(row[column]!);
-                        rowStream.Write(fieldBytes, 0, fieldBytes.Length);
+                        if (used + fieldBytes.Length > rowBuffer!.Length)
+                            return null;
+                        fieldBytes.CopyTo(rowBuffer.AsSpan(used));
+                        used += fieldBytes.Length;
                     }
                 }
-                rowStream.WriteByte((byte)'\n');
-                encodedRows.Add(rowStream.ToArray());
+                if (used >= rowBuffer!.Length)
+                    return null;
+                rowBuffer[used++] = (byte)'\n';
+                encodedRows.Add(rowBuffer.AsSpan(0, used).ToArray());
                 continue;
             }
 

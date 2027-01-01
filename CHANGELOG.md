@@ -2,6 +2,27 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## Unreleased
+
+### Security
+
+- Transparent pool keys now include the OS identity and `KRB5CCNAME`, so two
+  ambient Kerberos/OS identities in one process never share a pooled session.
+- Server-supplied external-table log file names containing control characters
+  are refused before capture or file creation.
+
+### Changed
+
+- Target-typed buffered bulk encoding reuses one 64 KB row buffer instead of
+  allocating a `MemoryStream` per row, reducing allocations for `MaxErrors`
+  loads.
+- README documents the bulk result/warning/notification API and `MaxErrors`.
+- The publish workflow now runs format, unit tests and ApiCompat against the
+  shipped baseline before pushing to NuGet.
+- Added tests for pool identity, control-character log names, replay bulk log
+  capture/refusal, target-typed value formatting, column subset/reordering and
+  additional target types.
+
 ## 2.3.0
 
 ### Added

@@ -125,7 +125,19 @@ public sealed partial class NzConnection
 
     private string BuildPoolKey(ClientTypeId clientType, bool useBufferedStream, bool setSocketBufferSizes)
         => string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"{ConnectionString}|clientType={(int)clientType}|buffered={useBufferedStream}|socketBuffers={setSocketBufferSizes}");
+            $"{ConnectionString}|clientType={(int)clientType}|buffered={useBufferedStream}|socketBuffers={setSocketBufferSizes}|identity={PoolIdentity()}");
+
+    // The OS identity and the Kerberos ticket cache (KRB5CCNAME) select the
+    // ambient credentials. Two identities in one process must never share a
+    // pooled session, so both are part of the pool key.
+    internal static string PoolIdentity()
+    {
+        string user = OperatingSystem.IsWindows()
+            ? Environment.UserDomainName + "\\" + Environment.UserName
+            : Environment.UserName;
+        string cache = Environment.GetEnvironmentVariable("KRB5CCNAME") ?? string.Empty;
+        return user + "|" + cache;
+    }
 
     private static PooledSessionState GetPoolState(string poolKey)
         => TransparentPools.GetOrAdd(poolKey, static _ => new PooledSessionState());

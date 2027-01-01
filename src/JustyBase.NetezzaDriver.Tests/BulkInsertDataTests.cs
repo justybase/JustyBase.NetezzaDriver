@@ -249,6 +249,41 @@ public sealed class BulkInsertDataTests
         Assert.Contains("BulkInsert=False", disabledConnection.SafeConnectionString, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TargetTypedCreateFormatsBooleanDateAndNumericValues()
+    {
+        object?[][] rows =
+        [
+            [true, new DateTime(2026, 1, 2, 3, 4, 5), 1.5e-3, "abc"],
+            [false, new DateOnly(2026, 1, 2), 1e-300, "zażółć"],
+        ];
+        var data = BulkInsertData.Create(
+            4,
+            rows,
+            ["BOOLEAN", "DATE", "NUMERIC(38,38)", "NVARCHAR(10)"],
+            [Encoding.UTF8, Encoding.UTF8, Encoding.UTF8, Encoding.UTF8]);
+
+        Assert.NotNull(data);
+        Assert.Equal("c0 BOOLEAN, c1 DATE, c2 NUMERIC(38,38), c3 NVARCHAR(10)", data.ColumnDefinitions);
+        using var stream = new MemoryStream();
+        data.WriteRows(stream, 4096);
+        string payload = ReadDataPayload(stream.ToArray());
+        Assert.StartsWith("1\t2026-01-02\t0.0015\tabc\n0\t2026-01-02\t0.", payload, StringComparison.Ordinal);
+        Assert.Contains("\tzażółć\n", payload, StringComparison.Ordinal);
+        Assert.DoesNotContain("E", payload, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SentRowsTracksBufferedRowsWritten()
+    {
+        var data = BulkInsertData.Create(1, [[1], [2]])!;
+        Assert.Equal(0, data.SentRows);
+        using var stream = new MemoryStream();
+        data.WriteRows(stream, 1024);
+        Assert.Equal(2, data.SentRows);
+        Assert.Equal(2, data.RowCount);
+    }
+
     private static string ReadDataPayload(byte[] bytes)
         => Encoding.UTF8.GetString(ReadFrames(bytes).Payload);
 

@@ -25,8 +25,22 @@ jobs:
       - name: Build
         run: dotnet build ./src/JustyBase.NetezzaDriver.slnx -c Release --no-restore
 
+      - name: Format check
+        run: dotnet format ./src/JustyBase.NetezzaDriver.slnx --verify-no-changes
+
+      - name: Unit tests
+        run: dotnet test ./src/JustyBase.NetezzaDriver.Tests/JustyBase.NetezzaDriver.Tests.csproj -c Release --no-build -f net10.0 --filter "Category=Unit"
+
       - name: Pack
         run: dotnet pack ./src/JustyBase.NetezzaDriver/JustyBase.NetezzaDriver.csproj -c Release --no-build --output ./nupkg /p:GeneratePackageOnBuild=false
+
+      - name: ApiCompat against shipped baseline
+        env:
+          APICOMPAT_BASELINE_VERSION: "2.3.0"
+        run: |
+          dotnet tool install Microsoft.DotNet.ApiCompat.Tool --tool-path ./.tools/apicompat --version 11.0.101
+          curl -fsSL -o baseline.nupkg "https://api.nuget.org/v3-flatcontainer/justybase.netezzadriver/${APICOMPAT_BASELINE_VERSION}/justybase.netezzadriver.${APICOMPAT_BASELINE_VERSION}.nupkg"
+          ./.tools/apicompat/apicompat package ./nupkg/JustyBase.NetezzaDriver.*.nupkg --baseline-package baseline.nupkg --enable-rule-cannot-change-parameter-name
 
       - name: NuGet login
         id: login

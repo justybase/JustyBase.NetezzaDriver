@@ -373,6 +373,7 @@ public sealed class BulkCopyLiveTests
         Assert.Equal([2, 4], result.Warnings.Select(w => w.RowNumber).ToArray());
         Assert.All(result.Warnings, w => Assert.Equal("VAL", w.ColumnName));
         Assert.Contains(result.Logs, l => l.Kind == NzBulkCopyLogKind.Log);
+        Assert.Contains(result.Logs, l => l.Kind == NzBulkCopyLogKind.Bad);
         Assert.False(result.LogsTruncated);
 
         Assert.Equal([1, 3], await ReadIdsAsync(connection, "CS_BULK_MAXERR", token));
@@ -910,6 +911,80 @@ public sealed class BulkCopyLiveTests
         Assert.Equal(1, result.RowsInserted);
         Assert.Equal(1, result.WarningCount);
         Assert.Equal(2, result.Warnings[0].RowNumber);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MaxErrors_ColumnSubsetAndReorderedMappingUseTargetTypes()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand(
+            "CREATE TEMP TABLE CS_BULK_MAXERR_MAP (ID INT, NAME VARCHAR(5), EXTRA INT)");
+        await cmd.ExecuteNonQueryAsync(token);
+
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_MAXERR_MAP";
+        bulk.ColumnNames.Add("NAME");
+        bulk.ColumnNames.Add("ID");
+        bulk.MaxErrors = 5;
+
+        var result = await bulk.WriteToServerWithResultAsync(new object?[][]
+        {
+            ["abc", 1],
+            ["too-long", 2],
+        }, token);
+
+        Assert.Equal(2, result.RowsSent);
+        Assert.Equal(1, result.RowsInserted);
+        Assert.Equal(1, result.WarningCount);
+        Assert.Equal("NAME", result.Warnings[0].ColumnName);
+        cmd.CommandText = "SELECT ID, NAME, EXTRA FROM CS_BULK_MAXERR_MAP";
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal(1, reader.GetInt32(0));
+        Assert.Equal("abc", reader.GetString(1));
+        Assert.True(await reader.IsDBNullAsync(2, token));
+        Assert.False(await reader.ReadAsync(token));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MaxErrors_TargetTypedAdditionalTypesLoad()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand(
+            "CREATE TEMP TABLE CS_BULK_MAXERR_TYPES2 (ID INT, C CHAR(5), N NCHAR(5), T TIME, TS TIMESTAMP, R REAL, D DOUBLE PRECISION, J JSONB)");
+        await cmd.ExecuteNonQueryAsync(token);
+
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_MAXERR_TYPES2";
+        foreach (var name in new[] { "ID", "C", "N", "T", "TS", "R", "D", "J" })
+            bulk.ColumnNames.Add(name);
+        bulk.MaxErrors = 5;
+
+        var result = await bulk.WriteToServerWithResultAsync(new object?[][]
+        {
+            [1, "abc", "żółć", new TimeOnly(12, 34, 56), new DateTime(2026, 1, 2, 3, 4, 5), 1.5f, 2.5d, "{\"a\":1}"],
+            ["bad-id", "abc", "żółć", new TimeOnly(1, 2, 3), new DateTime(2026, 1, 2), 1f, 1d, "{}"],
+        }, token);
+
+        Assert.Equal(2, result.RowsSent);
+        Assert.Equal(1, result.RowsInserted);
+        Assert.Equal(1, result.WarningCount);
+        cmd.CommandText = "SELECT ID, C, N, T, TS, R, D, J FROM CS_BULK_MAXERR_TYPES2";
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal(1, reader.GetInt32(0));
+        Assert.Equal("abc", reader.GetString(1).TrimEnd());
+        Assert.Equal("żółć", reader.GetString(2).TrimEnd());
+        Assert.Equal(new TimeSpan(12, 34, 56), reader.GetValue(3));
+        Assert.Equal(new DateTime(2026, 1, 2, 3, 4, 5), reader.GetDateTime(4));
+        Assert.Equal(1.5f, reader.GetFloat(5));
+        Assert.Equal(2.5d, reader.GetDouble(6));
+        Assert.Contains("a", reader.GetString(7), StringComparison.Ordinal);
+        Assert.False(await reader.ReadAsync(token));
     }
 
     private static async Task<List<int>> ReadIdsAsync(NzConnection connection, string table, CancellationToken token)

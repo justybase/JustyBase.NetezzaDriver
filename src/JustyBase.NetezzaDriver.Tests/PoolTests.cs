@@ -119,6 +119,17 @@ public class PoolTests : IAsyncLifetime
 public class PoolUnitTests
 {
     [Fact]
+    public void PoolIdentityIncludesUserAndKerberosCache()
+    {
+        string identity = NzConnection.PoolIdentity();
+        Assert.Contains(Environment.UserName, identity, StringComparison.Ordinal);
+        Assert.EndsWith(
+            "|" + (Environment.GetEnvironmentVariable("KRB5CCNAME") ?? string.Empty),
+            identity,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void CredentialConstructor_DoesNotEnablePooling()
     {
         // Hosts (Avalonia/desktop) create connections from credentials, not

@@ -1041,13 +1041,14 @@ public sealed partial class NzConnection
     }
 
     // A log name comes from the server: it must be one plain file name, with
-    // no directory separators, drive/stream colon or parent-directory
-    // segments. The extension is appended by the driver.
+    // no directory separators, drive/stream colon, control characters or
+    // parent-directory segments. The extension is appended by the driver.
     private void ValidateLogFileName(string filename)
     {
         if (string.IsNullOrWhiteSpace(filename)
             || filename is "." or ".."
             || filename.IndexOfAny(['\\', '/', ':', '\0']) >= 0
+            || filename.Any(char.IsControl)
             || filename.Contains("..", StringComparison.Ordinal))
         {
             throw RefuseExternalTransfer(

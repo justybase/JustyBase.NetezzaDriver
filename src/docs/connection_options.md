@@ -120,6 +120,10 @@ force the physical close. `NzConnection.ClearPool(connection)` closes the
 idle sessions for one connection string; `ClearAllPools()` closes all of
 them. After `Close()`, `Database`/`DataSource` keep their values.
 
+The transparent-pool key includes the full connection string, the physical
+open parameters, the OS identity and `KRB5CCNAME`; two OS/Kerberos identities
+in one process never share a pooled session.
+
 Borrowers waiting for capacity on a full transparent pool, synchronous
 `Open()` and asynchronous `OpenAsync()` alike, share one FIFO queue: a returned
 session wakes the waiter at the head and is handed to it before any new

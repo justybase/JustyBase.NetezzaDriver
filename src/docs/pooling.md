@@ -41,7 +41,9 @@ returns physical sessions per `NzConnection`. Synchronous and asynchronous
 `Open`/`OpenAsync` callers waiting for capacity share a single FIFO queue. A
 returned session wakes the head waiter and is handed to it even when the pool
 is at `MaxPoolSize`; cancellation or `PoolTimeout` removes only the waiter that
-gave up. See [connection_options.md](connection_options.md#pooling).
+gave up. The pool key includes the OS identity and `KRB5CCNAME` in addition to
+the connection string, so different ambient Kerberos identities in one process
+never share a session. See [connection_options.md](connection_options.md#pooling).
 
 A reader keeps the connection reserved until it is closed or disposed, even
 after the last row was read. Dispose it in every path. A reader opened with

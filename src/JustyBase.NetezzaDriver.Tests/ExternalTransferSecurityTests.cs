@@ -568,6 +568,10 @@ public sealed class ExternalTransferSecurityTests
     [InlineData("..")]
     [InlineData("a..b")]
     [InlineData("name:stream")]
+    [InlineData("bad\nname")]
+    [InlineData("bad\rname")]
+    [InlineData("bad\tname")]
+    [InlineData("bad\u0001name")]
     public async Task InvalidLogFileName_IsRefused(string logName)
     {
         string root = NewTempDir();
@@ -1827,6 +1831,105 @@ public sealed class ExternalTransferSecurityTests
 
             Assert.Equal(2, inserted);
             Assert.Empty(Directory.GetFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task BulkCopy_WithResultCapturesLogTransferWithoutWritingAFile()
+    {
+        string root = NewTempDir();
+        try
+        {
+            byte[] transfer = BackendTestMessages.Concat(
+                BackendTestMessages.ExternalTableFileTransferLog(
+                    "C:\\server\\logs",
+                    "job",
+                    1,
+                    Encoding.UTF8.GetBytes(
+                        "Found bad records\n1: 2(1) [1, ] expected field delimiter, \"2\"[X]\n")),
+                BackendTestMessages.Success("INSERT 0 2"));
+            var options = new NzReplayOptions
+            {
+                ResponseOverride = (sql, _) => sql.Contains("NZ_BULK_", StringComparison.Ordinal)
+                    ? transfer
+                    : null,
+            };
+
+            await using var server = Start(options);
+            using var connection = CreateConnection(server.Port, localDataDir: root);
+            connection.Open();
+
+            var bulk = connection.CreateBulkCopy();
+            bulk.DestinationTableName = "TARGET";
+            var result = await bulk.WriteToServerWithResultAsync([[1, "a"], [2, "b"]]);
+
+            Assert.Equal(2, result.RowsSent);
+            Assert.Equal(2, result.RowsInserted);
+            Assert.Equal(1, result.WarningCount);
+            var warning = Assert.Single(result.Warnings);
+            Assert.Equal(2, warning.RowNumber);
+            Assert.Equal(1, warning.ColumnOrdinal);
+            var log = Assert.Single(result.Logs);
+            Assert.Equal(NzBulkCopyLogKind.Log, log.Kind);
+            Assert.Equal("job", log.FileName);
+            Assert.Equal(2, log.LineCount);
+            Assert.Empty(Directory.GetFileSystemEntries(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task BulkCopy_WithResultRejectsInvalidAndRepeatedLogTransfers()
+    {
+        string root = NewTempDir();
+        try
+        {
+            byte[] invalid = BackendTestMessages.ExternalTableFileTransferLog(
+                "C:\\server\\logs", "bad\nname", 1, Encoding.UTF8.GetBytes("logdata"));
+            var invalidOptions = new NzReplayOptions
+            {
+                ResponseOverride = (sql, _) => sql.Contains("NZ_BULK_", StringComparison.Ordinal)
+                    ? BackendTestMessages.Concat(invalid, BackendTestMessages.Success("INSERT 0 2"))
+                    : null,
+            };
+            await using (var server = Start(invalidOptions))
+            {
+                using var connection = CreateConnection(server.Port, localDataDir: root);
+                connection.Open();
+                var bulk = connection.CreateBulkCopy();
+                bulk.DestinationTableName = "TARGET";
+                var error = await Assert.ThrowsAsync<NetezzaException>(
+                    () => bulk.WriteToServerWithResultAsync([[1, "a"], [2, "b"]]));
+                Assert.Contains("invalid external-table log file name", error.Message, StringComparison.Ordinal);
+                Assert.Empty(Directory.GetFileSystemEntries(root));
+            }
+
+            byte[] repeated = BackendTestMessages.ExternalTableFileTransferLog(
+                "C:\\server\\logs", "job", 1, Encoding.UTF8.GetBytes("logdata"));
+            var repeatedOptions = new NzReplayOptions
+            {
+                ResponseOverride = (sql, _) => sql.Contains("NZ_BULK_", StringComparison.Ordinal)
+                    ? BackendTestMessages.Concat(repeated, repeated, BackendTestMessages.Success("INSERT 0 2"))
+                    : null,
+            };
+            await using (var server = Start(repeatedOptions))
+            {
+                using var connection = CreateConnection(server.Port, localDataDir: root);
+                connection.Open();
+                var bulk = connection.CreateBulkCopy();
+                bulk.DestinationTableName = "TARGET";
+                var error = await Assert.ThrowsAsync<NetezzaException>(
+                    () => bulk.WriteToServerWithResultAsync([[1, "a"], [2, "b"]]));
+                Assert.Contains("repeated the log file transfer", error.Message, StringComparison.Ordinal);
+                Assert.Empty(Directory.GetFileSystemEntries(root));
+            }
         }
         finally
         {

@@ -572,7 +572,7 @@ public sealed class NzBulkCopy
                 AttachDiagnostics(ex, capture, data.SentRows);
                 throw;
             }
-            return BuildResult(capture, data.SentRows, inserted);
+            return BuildResult(capture, rows.Count, inserted);
         }
 
         long total = 0;
@@ -638,7 +638,7 @@ public sealed class NzBulkCopy
                 AttachDiagnostics(ex, capture, data.SentRows);
                 throw;
             }
-            return BuildResult(capture, data.SentRows, inserted);
+            return BuildResult(capture, rows.Count, inserted);
         }
 
         long total = 0;
