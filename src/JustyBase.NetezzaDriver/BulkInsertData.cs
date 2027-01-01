@@ -15,6 +15,44 @@ internal sealed partial class BulkInsertData
     internal const string UsingClause =
         "REMOTESOURCE 'jdbc' DELIMITER '\t' ESCAPECHAR '\\' NULLVALUE '\\N' ENCODING 'UTF8'";
 
+    // NPS fails the statement when the bad-row count REACHES MAXERRORS and
+    // MAXERRORS 0 means no limit, so an allowed count of n is sent as n+1.
+    // A null allowance sends no MAXERRORS option (the server default applies).
+    // With target-typed external columns, ENCODING 'UTF8' is rejected for
+    // CHAR/VARCHAR definitions, so the clause switches to 'internal' and the
+    // writer encodes each column in its own encoding instead.
+    internal static string BuildUsingClause(int? maxErrors, bool useInternalEncoding = false)
+    {
+        string clause = useInternalEncoding
+            ? UsingClause.Replace("ENCODING 'UTF8'", "ENCODING 'internal'", StringComparison.Ordinal)
+            : UsingClause;
+        return maxErrors.HasValue
+            ? clause + " MAXERRORS " + (maxErrors.Value + 1).ToString(CultureInfo.InvariantCulture)
+            : clause;
+    }
+
+    private static readonly byte[] NullFieldBytes = Encoding.ASCII.GetBytes(NullField);
+
+    // The single-byte encodings replace unrepresentable characters with '?'
+    // instead of throwing, so representability is proven by a round trip.
+    internal static bool CanEncodeRoundTrip(string text, Encoding encoding)
+    {
+        try
+        {
+            return encoding.GetString(encoding.GetBytes(text)) == text;
+        }
+        catch (EncoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Server log capture for this transfer, when bulk diagnostics are collected.</summary>
+    internal BulkLogCapture? LogCapture { get; set; }
+
+    /// <summary>Cumulative rows-copied callback; returns true when the operation must abort.</summary>
+    internal Func<long, bool>? RowsCopiedNotify { get; set; }
+
     private const string NullField = "\\N";
     private const int MaxTransferChunkBytes = 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -36,11 +74,19 @@ internal sealed partial class BulkInsertData
     /// Creates an external-table text transfer, or returns null if a value
     /// cannot be represented without changing its meaning.
     /// </summary>
-    internal static BulkInsertData? Create(int columnCount, IReadOnlyList<object?[]> rows)
+    internal static BulkInsertData? Create(
+        int columnCount,
+        IReadOnlyList<object?[]> rows,
+        IReadOnlyList<string>? targetTypes = null,
+        IReadOnlyList<Encoding>? columnEncodings = null)
     {
         ArgumentNullException.ThrowIfNull(rows);
         if (columnCount < 1 || rows.Count == 0)
             return null;
+        if ((targetTypes is null) != (columnEncodings is null)
+            || (targetTypes is not null && targetTypes.Count != columnCount)
+            || (columnEncodings is not null && columnEncodings.Count != columnCount))
+            throw new ArgumentException("Target types and column encodings must both be null or match the column count.");
 
         var maxCharacters = new int[columnCount];
         var maxBytes = new int[columnCount];
@@ -70,6 +116,21 @@ internal sealed partial class BulkInsertData
                 if (!CanEscape(text))
                     return null;
 
+                if (columnEncodings is not null)
+                {
+                    var escapedBuilder = new StringBuilder(text.Length + 4);
+                    AppendEscaped(escapedBuilder, text);
+                    string escaped = escapedBuilder.ToString();
+                    Encoding encoding = columnEncodings[column];
+                    if (!CanEncodeRoundTrip(escaped, encoding))
+                        return null;
+                    rowBytes += encoding.GetByteCount(escaped);
+                    if (rowBytes > MaxVarcharBytes)
+                        return null;
+                    rendered[column] = escaped;
+                    continue;
+                }
+
                 int bytes;
                 try
                 {
@@ -91,38 +152,77 @@ internal sealed partial class BulkInsertData
             renderedRows.Add(rendered);
         }
 
-        var definitions = new StringBuilder(columnCount * 24);
-        long maximumRowBytes = 0;
-        for (int column = 0; column < columnCount; column++)
+        string definitions;
+        if (targetTypes is not null)
         {
-            int characters = Math.Max(1, maxCharacters[column]);
-            int bytes = Math.Max(1, maxBytes[column]);
-            string type;
-            if (characters <= MaxNVarCharCharacters)
+            var definitionBuilder = new StringBuilder(columnCount * 24);
+            for (int column = 0; column < columnCount; column++)
             {
-                type = $"nvarchar({characters})";
-                maximumRowBytes += bytes;
+                if (column > 0)
+                    definitionBuilder.Append(", ");
+                definitionBuilder.Append('c').Append(column).Append(' ').Append(targetTypes[column]);
             }
-            else if (bytes <= MaxVarcharBytes)
+            definitions = definitionBuilder.ToString();
+        }
+        else
+        {
+            var definitionBuilder = new StringBuilder(columnCount * 24);
+            long maximumRowBytes = 0;
+            for (int column = 0; column < columnCount; column++)
             {
-                type = $"varchar({bytes})";
-                maximumRowBytes += bytes;
-            }
-            else
-            {
-                return null;
-            }
+                int characters = Math.Max(1, maxCharacters[column]);
+                int bytes = Math.Max(1, maxBytes[column]);
+                string type;
+                if (characters <= MaxNVarCharCharacters)
+                {
+                    type = $"nvarchar({characters})";
+                    maximumRowBytes += bytes;
+                }
+                else if (bytes <= MaxVarcharBytes)
+                {
+                    type = $"varchar({bytes})";
+                    maximumRowBytes += bytes;
+                }
+                else
+                {
+                    return null;
+                }
 
-            if (maximumRowBytes > MaxVarcharBytes)
-                return null;
-            if (column > 0)
-                definitions.Append(", ");
-            definitions.Append('c').Append(column).Append(' ').Append(type);
+                if (maximumRowBytes > MaxVarcharBytes)
+                    return null;
+                if (column > 0)
+                    definitionBuilder.Append(", ");
+                definitionBuilder.Append('c').Append(column).Append(' ').Append(type);
+            }
+            definitions = definitionBuilder.ToString();
         }
 
         var encodedRows = new List<byte[]>(renderedRows.Count);
         foreach (var row in renderedRows)
         {
+            if (columnEncodings is not null)
+            {
+                // Field texts are already escaped; encode each column in its own encoding.
+                using var rowStream = new MemoryStream();
+                for (int column = 0; column < row.Length; column++)
+                {
+                    if (column > 0)
+                        rowStream.WriteByte((byte)'\t');
+                    if (row[column] is null)
+                    {
+                        rowStream.Write(NullFieldBytes, 0, NullFieldBytes.Length);
+                    }
+                    else
+                    {
+                        byte[] fieldBytes = columnEncodings[column].GetBytes(row[column]!);
+                        rowStream.Write(fieldBytes, 0, fieldBytes.Length);
+                    }
+                }
+                rowStream.WriteByte((byte)'\n');
+                encodedRows.Add(rowStream.ToArray());
+                continue;
+            }
+
             var line = new StringBuilder();
             for (int column = 0; column < row.Length; column++)
             {
@@ -138,7 +238,7 @@ internal sealed partial class BulkInsertData
             encodedRows.Add(StrictUtf8.GetBytes(line.ToString()));
         }
 
-        return new BulkInsertData(encodedRows, columnCount, definitions.ToString());
+        return new BulkInsertData(encodedRows, columnCount, definitions);
     }
 
     /// <summary>
@@ -151,6 +251,7 @@ internal sealed partial class BulkInsertData
         int chunkSize = EffectiveChunkSize(blockSize);
         byte[] buffer = new byte[chunkSize];
         int used = 0;
+        long rowsCompleted = 0;
 
         foreach (var row in _rows)
         {
@@ -168,6 +269,8 @@ internal sealed partial class BulkInsertData
                     used = 0;
                 }
             }
+            if (RowsCopiedNotify?.Invoke(++rowsCompleted) == true)
+                throw new BulkCopyAbortedException();
         }
 
         if (used > 0)
@@ -196,6 +299,7 @@ internal sealed partial class BulkInsertData
         int chunkSize = EffectiveChunkSize(blockSize);
         byte[] buffer = new byte[chunkSize];
         int used = 0;
+        long rowsCompleted = 0;
 
         foreach (var row in _rows)
         {
@@ -215,6 +319,8 @@ internal sealed partial class BulkInsertData
                     used = 0;
                 }
             }
+            if (RowsCopiedNotify?.Invoke(++rowsCompleted) == true)
+                throw new BulkCopyAbortedException();
         }
 
         if (used > 0)
@@ -331,4 +437,11 @@ internal sealed partial class BulkInsertData
             output.Append(c);
         }
     }
+}
+
+/// <summary>Raised when a <c>RowsCopied</c> event handler sets <c>Abort</c> during a bulk transfer.</summary>
+internal sealed class BulkCopyAbortedException : OperationCanceledException
+{
+    internal BulkCopyAbortedException()
+        : base("Bulk copy aborted by the RowsCopied event handler.") { }
 }

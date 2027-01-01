@@ -2,6 +2,28 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
+## Unreleased
+
+### Added
+
+- Bulk-copy load-log diagnostics. Every `NzBulkCopy` transfer now captures the
+  server `.nzlog`/`.nzbad`/`.nzstats` payloads (bounded, in memory) instead of
+  draining them silently, and parses bad records from the load log.
+  `WriteToServerWithResult` / `WriteToServerWithResultAsync` (and their streaming
+  counterparts) return an `NzBulkCopyResult` with rows sent/inserted, parsed
+  `NzBulkCopyWarning`s and per-file log metadata; a failed load attaches the same
+  warnings and the sent-row count to the thrown `NetezzaException`.
+- `NzBulkCopy.MaxErrors`: when set, the transfer uses the target column types
+  and sends `MAXERRORS MaxErrors + 1`, so up to that many bad rows are skipped
+  and reported instead of failing the whole statement. Default (unset) keeps the
+  previous behavior exactly.
+- `NzBulkCopy.NotifyAfter` and the `RowsCopied` event (`NzRowsCopiedEventArgs`
+  with `RowsCopied` and `Abort`), following the other ADO.NET bulk-copy APIs.
+- `NzBulkCopy.BulkCopyTimeout`, `MaxCapturedWarnings` and `MaxCapturedLogBytes`
+  to bound capture memory; exceeding a cap truncates capture, never the load.
+- A structured warning is logged (without log content) whenever a bulk load
+  receives server log payloads.
+
 ## 2.2.2
 
 ### Added

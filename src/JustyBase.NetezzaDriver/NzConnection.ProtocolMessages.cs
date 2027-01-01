@@ -142,8 +142,11 @@ public sealed partial class NzConnection
                 int logType = _readBuffer.ReadInt32BigEndian();
                 if (_pendingBulkData is not null)
                 {
-                    // Bulk copy logs are drained without writing a file.
-                    DrainFileTransferPayload();
+                    // Bulk copy logs are captured (bounded) instead of written to a file.
+                    if (_pendingBulkData.LogCapture is { } capture)
+                        CaptureFileTransferPayload(capture, filename, logType);
+                    else
+                        DrainFileTransferPayload();
                 }
                 else if (!_currentExternalSql.HasDeclaredLogDirectory)
                 {
@@ -338,8 +341,11 @@ public sealed partial class NzConnection
                 int logType = await ReadInt32Async(cancellationToken).ConfigureAwait(false);
                 if (_pendingBulkData is not null)
                 {
-                    // Bulk copy logs are drained without writing a file.
-                    await DrainFileTransferPayloadAsync(cancellationToken).ConfigureAwait(false);
+                    // Bulk copy logs are captured (bounded) instead of written to a file.
+                    if (_pendingBulkData.LogCapture is { } capture)
+                        await CaptureFileTransferPayloadAsync(capture, filename, logType, cancellationToken).ConfigureAwait(false);
+                    else
+                        await DrainFileTransferPayloadAsync(cancellationToken).ConfigureAwait(false);
                 }
                 else if (!_currentExternalSql.HasDeclaredLogDirectory)
                 {

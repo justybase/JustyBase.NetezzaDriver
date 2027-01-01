@@ -42,28 +42,193 @@ public sealed class NzBulkCopy
     /// A progress notification does not imply a commit.</summary>
     public IProgress<int>? StreamingProgress { get; set; }
 
+    private int _notifyAfter;
+    private int? _maxErrors;
+    private int _bulkCopyTimeout;
+    private int _maxCapturedWarnings = 1000;
+    private long _maxCapturedLogBytes = 1 << 20;
+    private long _lastNotifiedRows;
+
+    /// <summary>The number of rows to process before a <see cref="RowsCopied"/> event is raised.
+    /// The default (0) disables notifications, matching the convention of the other ADO.NET bulk-copy APIs.</summary>
+    public int NotifyAfter
+    {
+        get => _notifyAfter;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _notifyAfter = value;
+        }
+    }
+
+    /// <summary>Raised every time the number of rows specified by <see cref="NotifyAfter"/> has been
+    /// processed. Receipt of the event does not imply that any rows were committed. Setting
+    /// <see cref="NzRowsCopiedEventArgs.Abort"/> aborts the operation; aborting an in-flight
+    /// transfer faults the connection, which must be reopened.</summary>
+    public event EventHandler<NzRowsCopiedEventArgs>? RowsCopied;
+
+    /// <summary>The maximum number of server-rejected rows a load may skip. When set, the value is
+    /// sent to the server as <c>MAXERRORS MaxErrors + 1</c> (NPS fails the statement when the bad-row
+    /// count reaches MAXERRORS). Null (the default) sends no MAXERRORS option, so the server default
+    /// applies, as before this property existed.</summary>
+    public int? MaxErrors
+    {
+        get => _maxErrors;
+        set
+        {
+            if (value.HasValue)
+                ArgumentOutOfRangeException.ThrowIfNegative(value.Value);
+            _maxErrors = value;
+        }
+    }
+
+    /// <summary>Timeout in seconds for one bulk operation. Zero (the default) inherits the
+    /// connection/command timeout; a positive value overrides it for this bulk copy only.</summary>
+    public int BulkCopyTimeout
+    {
+        get => _bulkCopyTimeout;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _bulkCopyTimeout = value;
+        }
+    }
+
+    /// <summary>Maximum number of parsed bad-record warnings retained from the server load log.
+    /// Additional bad records are still counted in <see cref="NzBulkCopyResult.WarningCount"/>.</summary>
+    public int MaxCapturedWarnings
+    {
+        get => _maxCapturedWarnings;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _maxCapturedWarnings = value;
+        }
+    }
+
+    /// <summary>Maximum number of server log bytes captured per bulk operation. Payload beyond the
+    /// cap is drained without decoding and reported as truncated in the result metadata.</summary>
+    public long MaxCapturedLogBytes
+    {
+        get => _maxCapturedLogBytes;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            _maxCapturedLogBytes = value;
+        }
+    }
+
+    private void ResetNotifyState() => _lastNotifiedRows = 0;
+
+    // Returns true when a handler requested abort.
+    private bool RaiseRowsCopied(long rowsCopied)
+    {
+        int after = _notifyAfter;
+        var handler = RowsCopied;
+        if (after <= 0 || handler is null)
+            return false;
+        bool abort = false;
+        while (rowsCopied >= _lastNotifiedRows + after)
+        {
+            _lastNotifiedRows += after;
+            var args = new NzRowsCopiedEventArgs(_lastNotifiedRows);
+            handler(this, args);
+            if (args.Abort)
+            {
+                abort = true;
+                break;
+            }
+            after = _notifyAfter;
+            if (after <= 0)
+                break;
+        }
+        return abort;
+    }
+
+    private BulkLogCapture CreateCapture() => new(
+        MaxCapturedWarnings,
+        MaxCapturedLogBytes,
+        _columnNames.Count > 0 ? [.. _columnNames] : null);
+
+    private void ApplyBulkTimeout(NzCommand command)
+    {
+        if (_bulkCopyTimeout > 0)
+            command.CommandTimeout = _bulkCopyTimeout;
+    }
+
+    private static void AttachDiagnostics(NetezzaException error, BulkLogCapture capture, long rowsSent)
+        => error.SetBulkDiagnostics(capture.Snapshot().Warnings, rowsSent);
+
+    private NzBulkCopyResult BuildResult(BulkLogCapture? capture, long rowsSent, long rowsInserted)
+    {
+        var snapshot = capture?.Snapshot();
+        var warnings = snapshot?.Warnings ?? [];
+        if (MaxErrors.HasValue && rowsSent - rowsInserted > MaxErrors.Value)
+        {
+            var error = new NetezzaException(
+                $"Bulk copy to {DestinationTableName} rejected {rowsSent - rowsInserted} rows, exceeding MaxErrors={MaxErrors.Value}.",
+                "22000");
+            error.SetBulkDiagnostics(warnings, rowsSent);
+            throw error;
+        }
+        return new NzBulkCopyResult(
+            DestinationTableName,
+            rowsSent,
+            rowsInserted,
+            warnings,
+            snapshot?.WarningCount ?? 0,
+            snapshot?.Logs ?? []);
+    }
+
+    private NzBulkCopyResult EmptyResult() => new(DestinationTableName, 0, 0, [], 0, []);
+
     /// <summary>
-    /// Streams a single external-table INSERT using the declared column widths.
-    /// An error during transfer closes the connection. No rows are retried.
+    /// Streams a single external-table INSERT using the declared column widths and returns
+    /// the number of rows inserted. An error during transfer closes the connection.
+    /// No rows are retried.
     /// </summary>
     public async Task<int> WriteToServerAsync(
+        IAsyncEnumerable<object?[]> rows,
+        CancellationToken cancellationToken = default)
+        => checked((int)(await WriteToServerStreamingResultAsync(rows, cancellationToken).ConfigureAwait(false)).RowsInserted);
+
+    /// <summary>
+    /// Streams a single external-table INSERT using the declared column widths and returns
+    /// the full result, including any server load-log warnings. An error during transfer
+    /// closes the connection. No rows are retried.
+    /// </summary>
+    public Task<NzBulkCopyResult> WriteToServerStreamingWithResultAsync(
+        IAsyncEnumerable<object?[]> rows,
+        CancellationToken cancellationToken = default)
+        => WriteToServerStreamingResultAsync(rows, cancellationToken);
+
+    private async Task<NzBulkCopyResult> WriteToServerStreamingResultAsync(
         IAsyncEnumerable<object?[]> rows,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(rows);
         cancellationToken.ThrowIfCancellationRequested();
         ValidateStreamingSetup();
+        ResetNotifyState();
         int[] widths = StreamingColumnWidths.ToArray();
         if (widths.Length == 0 || (_columnNames.Count != 0 && _columnNames.Count != widths.Length))
             throw new InvalidOperationException("Set StreamingColumnWidths for each source column.");
         string target = BuildInsertTarget(widths.Length);
+        string[]? targetTypes = null;
+        Encoding[]? encodings = null;
+        if (MaxErrors.HasValue)
+        {
+            var resolved = await ResolveTargetColumnsAsync(widths.Length, cancellationToken).ConfigureAwait(false);
+            targetTypes = resolved.Types;
+            encodings = resolved.Encodings;
+        }
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         await using var source = rows.GetAsyncEnumerator(lifetime.Token);
-        var data = BulkInsertData.CreateStreaming(widths, source, lifetime, StreamingProgress);
+        var data = BulkInsertData.CreateStreaming(widths, source, lifetime, StreamingProgress, RaiseRowsCopied, targetTypes, encodings);
         if (!await source.MoveNextAsync().ConfigureAwait(false))
-            return 0;
+            return EmptyResult();
         cancellationToken.ThrowIfCancellationRequested();
-        return await ExecuteStreamingAsync(target, data, cancellationToken).ConfigureAwait(false);
+        return await ExecuteStreamingResultAsync(target, data, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -78,10 +243,26 @@ public sealed class NzBulkCopy
     public async Task<int> WriteToServerStreamingAsync(
         DbDataReader reader,
         CancellationToken cancellationToken = default)
+        => checked((int)(await WriteToServerStreamingResultAsync(reader, cancellationToken).ConfigureAwait(false)).RowsInserted);
+
+    /// <summary>
+    /// Streams the remaining rows of a <see cref="DbDataReader"/> through a single
+    /// external-table INSERT without buffering the rows and returns the full result,
+    /// including any server load-log warnings. See <see cref="WriteToServerStreamingAsync(DbDataReader, CancellationToken)"/>.
+    /// </summary>
+    public Task<NzBulkCopyResult> WriteToServerStreamingWithResultAsync(
+        DbDataReader reader,
+        CancellationToken cancellationToken = default)
+        => WriteToServerStreamingResultAsync(reader, cancellationToken);
+
+    private async Task<NzBulkCopyResult> WriteToServerStreamingResultAsync(
+        DbDataReader reader,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(reader);
         cancellationToken.ThrowIfCancellationRequested();
         ValidateStreamingSetup();
+        ResetNotifyState();
         if (reader.IsClosed)
             throw new InvalidOperationException("The source data reader is closed.");
         if (reader is NzDataReader { OwningConnection: { } sourceConnection }
@@ -116,13 +297,21 @@ public sealed class NzBulkCopy
         }
 
         string target = BuildInsertTarget(columnCount);
+        string[]? targetTypes = null;
+        Encoding[]? encodings = null;
+        if (MaxErrors.HasValue)
+        {
+            var resolved = await ResolveTargetColumnsAsync(columnCount, cancellationToken).ConfigureAwait(false);
+            targetTypes = resolved.Types;
+            encodings = resolved.Encodings;
+        }
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         await using var source = new DbDataReaderRowSource(reader, lifetime.Token);
-        var data = BulkInsertData.CreateStreaming(widths, source, lifetime, StreamingProgress);
+        var data = BulkInsertData.CreateStreaming(widths, source, lifetime, StreamingProgress, RaiseRowsCopied, targetTypes, encodings);
         if (!await source.MoveNextAsync().ConfigureAwait(false))
-            return 0;
+            return EmptyResult();
         cancellationToken.ThrowIfCancellationRequested();
-        return await ExecuteStreamingAsync(target, data, cancellationToken).ConfigureAwait(false);
+        return await ExecuteStreamingResultAsync(target, data, cancellationToken).ConfigureAwait(false);
     }
 
     private void ValidateStreamingSetup()
@@ -132,17 +321,30 @@ public sealed class NzBulkCopy
             throw new InvalidOperationException("Streaming requires BulkInsert and ExternalTableTransfers.");
     }
 
-    private async Task<int> ExecuteStreamingAsync(
+    private async Task<NzBulkCopyResult> ExecuteStreamingResultAsync(
         string target,
         BulkInsertData data,
         CancellationToken cancellationToken)
     {
+        var capture = CreateCapture();
+        data.LogCapture = capture;
         await using var command = (NzCommand)_connection.CreateCommand();
-        int affected = await command.ExecuteBulkCopyAsync(BuildBulkInsertSql(target, data), data, cancellationToken)
-            .ConfigureAwait(false);
-        if (data.RowCount == 0)
-            throw new NetezzaException("Server completed the statement without requesting the bulk data.");
-        return affected >= 0 ? affected : data.RowCount;
+        ApplyBulkTimeout(command);
+        long inserted;
+        try
+        {
+            int affected = await command.ExecuteBulkCopyAsync(BuildBulkInsertSql(target, data), data, cancellationToken)
+                .ConfigureAwait(false);
+            if (data.RowCount == 0)
+                throw new NetezzaException("Server completed the statement without requesting the bulk data.");
+            inserted = affected >= 0 ? affected : data.RowCount;
+        }
+        catch (NetezzaException ex)
+        {
+            AttachDiagnostics(ex, capture, data.RowCount);
+            throw;
+        }
+        return BuildResult(capture, data.RowCount, inserted);
     }
 
     private sealed class DbDataReaderRowSource(DbDataReader reader, CancellationToken cancellationToken)
@@ -177,7 +379,16 @@ public sealed class NzBulkCopy
     {
         ArgumentNullException.ThrowIfNull(rows);
         var materialized = rows.ToList();
-        return WriteMaterialized(materialized);
+        return checked((int)WriteMaterializedResult(materialized).RowsInserted);
+    }
+
+    /// <summary>Writes a collection of positional rows and returns the full result, including any
+    /// server load-log warnings. Each row must contain the same number of values.</summary>
+    public NzBulkCopyResult WriteToServerWithResult(IEnumerable<object?[]> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        var materialized = rows.ToList();
+        return WriteMaterializedResult(materialized);
     }
 
     /// <summary>
@@ -189,6 +400,14 @@ public sealed class NzBulkCopy
         return WriteToServer(ReadDataTable(table));
     }
 
+    /// <summary>Writes all rows from a <see cref="DataTable"/> in source-column order and returns
+    /// the full result, including any server load-log warnings.</summary>
+    public NzBulkCopyResult WriteToServerWithResult(DataTable table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        return WriteToServerWithResult(ReadDataTable(table));
+    }
+
     /// <summary>
     /// Writes all remaining rows from a data reader in field order.
     /// </summary>
@@ -198,32 +417,65 @@ public sealed class NzBulkCopy
         var rows = new List<object?[]>();
         while (reader.Read())
             rows.Add(ReadCurrentRow(reader));
-        return WriteMaterialized(rows);
+        return checked((int)WriteMaterializedResult(rows).RowsInserted);
+    }
+
+    /// <summary>Writes all remaining rows from a data reader in field order and returns the full
+    /// result, including any server load-log warnings.</summary>
+    public NzBulkCopyResult WriteToServerWithResult(IDataReader reader)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        var rows = new List<object?[]>();
+        while (reader.Read())
+            rows.Add(ReadCurrentRow(reader));
+        return WriteMaterializedResult(rows);
     }
 
     /// <summary>
     /// Asynchronously writes positional rows and returns the number inserted.
     /// Enumeration is performed before the network operation begins.
     /// </summary>
-    public Task<int> WriteToServerAsync(
+    public async Task<int> WriteToServerAsync(
         IEnumerable<object?[]> rows,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(rows);
         cancellationToken.ThrowIfCancellationRequested();
-        return WriteMaterializedAsync(rows.ToList(), cancellationToken);
+        return checked((int)(await WriteMaterializedResultAsync(rows.ToList(), cancellationToken).ConfigureAwait(false)).RowsInserted);
+    }
+
+    /// <summary>Asynchronously writes positional rows and returns the full result, including any
+    /// server load-log warnings. Enumeration is performed before the network operation begins.</summary>
+    public Task<NzBulkCopyResult> WriteToServerWithResultAsync(
+        IEnumerable<object?[]> rows,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        cancellationToken.ThrowIfCancellationRequested();
+        return WriteMaterializedResultAsync(rows.ToList(), cancellationToken);
     }
 
     /// <summary>
     /// Asynchronously writes all rows from a <see cref="DataTable"/>.
     /// </summary>
-    public Task<int> WriteToServerAsync(
+    public async Task<int> WriteToServerAsync(
         DataTable table,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(table);
         cancellationToken.ThrowIfCancellationRequested();
-        return WriteMaterializedAsync(ReadDataTable(table).ToList(), cancellationToken);
+        return checked((int)(await WriteMaterializedResultAsync(ReadDataTable(table).ToList(), cancellationToken).ConfigureAwait(false)).RowsInserted);
+    }
+
+    /// <summary>Asynchronously writes all rows from a <see cref="DataTable"/> and returns the full
+    /// result, including any server load-log warnings.</summary>
+    public Task<NzBulkCopyResult> WriteToServerWithResultAsync(
+        DataTable table,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        cancellationToken.ThrowIfCancellationRequested();
+        return WriteMaterializedResultAsync(ReadDataTable(table).ToList(), cancellationToken);
     }
 
     /// <summary>
@@ -240,77 +492,137 @@ public sealed class NzBulkCopy
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(ReadCurrentRow(reader));
         }
-        return await WriteMaterializedAsync(rows, cancellationToken).ConfigureAwait(false);
+        return checked((int)(await WriteMaterializedResultAsync(rows, cancellationToken).ConfigureAwait(false)).RowsInserted);
     }
 
-    private int WriteMaterialized(List<object?[]> rows)
+    /// <summary>Asynchronously reads and writes all remaining rows from a data reader and returns
+    /// the full result, including any server load-log warnings.</summary>
+    public async Task<NzBulkCopyResult> WriteToServerWithResultAsync(
+        DbDataReader reader,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        var rows = new List<object?[]>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            rows.Add(ReadCurrentRow(reader));
+        }
+        return await WriteMaterializedResultAsync(rows, cancellationToken).ConfigureAwait(false);
+    }
+
+    private NzBulkCopyResult WriteMaterializedResult(List<object?[]> rows)
     {
         ValidateConnectionAndDestination();
+        ResetNotifyState();
         int columnCount = ValidateRows(rows);
         if (rows.Count == 0)
-            return 0;
+            return EmptyResult();
 
         var sqlTarget = BuildInsertTarget(columnCount);
+        string[]? targetTypes = null;
+        Encoding[]? encodings = null;
+        if (MaxErrors.HasValue && _connection.BulkInsertEnabled && rows.Count >= 2)
+        {
+            var resolved = ResolveTargetColumns(columnCount);
+            targetTypes = resolved.Types;
+            encodings = resolved.Encodings;
+        }
         var data = _connection.BulkInsertEnabled && rows.Count >= 2
-            ? BulkInsertData.Create(columnCount, rows)
+            ? BulkInsertData.Create(columnCount, rows, targetTypes, encodings)
             : null;
 
         using var command = (NzCommand)_connection.CreateCommand();
+        ApplyBulkTimeout(command);
         if (data is not null)
         {
-            string sql = BuildBulkInsertSql(sqlTarget, data);
-            int affected = command.ExecuteBulkCopy(sql, data);
-            return affected >= 0 ? affected : rows.Count;
+            var capture = CreateCapture();
+            data.LogCapture = capture;
+            data.RowsCopiedNotify = RaiseRowsCopied;
+            long inserted;
+            try
+            {
+                string sql = BuildBulkInsertSql(sqlTarget, data);
+                int affected = command.ExecuteBulkCopy(sql, data);
+                inserted = affected >= 0 ? affected : rows.Count;
+            }
+            catch (NetezzaException ex)
+            {
+                AttachDiagnostics(ex, capture, rows.Count);
+                throw;
+            }
+            return BuildResult(capture, rows.Count, inserted);
         }
 
-        int total = 0;
+        long total = 0;
         foreach (var row in rows)
         {
             command.CommandText = BuildRowInsertSql(sqlTarget, row);
             int affected = command.ExecuteNonQuery();
-            if (affected > 0)
-                total += affected;
-            else
-                total++;
+            total += affected > 0 ? affected : 1;
+            if (RaiseRowsCopied(total))
+                throw new BulkCopyAbortedException();
         }
-        return total;
+        return BuildResult(null, rows.Count, total);
     }
 
-    private async Task<int> WriteMaterializedAsync(
+    private async Task<NzBulkCopyResult> WriteMaterializedResultAsync(
         List<object?[]> rows,
         CancellationToken cancellationToken)
     {
         ValidateConnectionAndDestination();
+        ResetNotifyState();
         cancellationToken.ThrowIfCancellationRequested();
         int columnCount = ValidateRows(rows);
         if (rows.Count == 0)
-            return 0;
+            return EmptyResult();
 
         var sqlTarget = BuildInsertTarget(columnCount);
+        string[]? targetTypes = null;
+        Encoding[]? encodings = null;
+        if (MaxErrors.HasValue && _connection.BulkInsertEnabled && rows.Count >= 2)
+        {
+            var resolved = await ResolveTargetColumnsAsync(columnCount, cancellationToken).ConfigureAwait(false);
+            targetTypes = resolved.Types;
+            encodings = resolved.Encodings;
+        }
         var data = _connection.BulkInsertEnabled && rows.Count >= 2
-            ? BulkInsertData.Create(columnCount, rows)
+            ? BulkInsertData.Create(columnCount, rows, targetTypes, encodings)
             : null;
 
         await using var command = (NzCommand)_connection.CreateCommand();
+        ApplyBulkTimeout(command);
         if (data is not null)
         {
-            string sql = BuildBulkInsertSql(sqlTarget, data);
-            int affected = await command.ExecuteBulkCopyAsync(sql, data, cancellationToken).ConfigureAwait(false);
-            return affected >= 0 ? affected : rows.Count;
+            var capture = CreateCapture();
+            data.LogCapture = capture;
+            data.RowsCopiedNotify = RaiseRowsCopied;
+            long inserted;
+            try
+            {
+                string sql = BuildBulkInsertSql(sqlTarget, data);
+                int affected = await command.ExecuteBulkCopyAsync(sql, data, cancellationToken).ConfigureAwait(false);
+                inserted = affected >= 0 ? affected : rows.Count;
+            }
+            catch (NetezzaException ex)
+            {
+                AttachDiagnostics(ex, capture, rows.Count);
+                throw;
+            }
+            return BuildResult(capture, rows.Count, inserted);
         }
 
-        int total = 0;
+        long total = 0;
         foreach (var row in rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
             command.CommandText = BuildRowInsertSql(sqlTarget, row);
             int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            if (affected > 0)
-                total += affected;
-            else
-                total++;
+            total += affected > 0 ? affected : 1;
+            if (RaiseRowsCopied(total))
+                throw new BulkCopyAbortedException();
         }
-        return total;
+        return BuildResult(null, rows.Count, total);
     }
 
     private void ValidateConnectionAndDestination()
@@ -344,6 +656,160 @@ public sealed class NzBulkCopy
         return columnCount;
     }
 
+    // With MaxErrors set, the external definitions must carry the target types:
+    // only then do conversion/width failures become loader bad records counted
+    // by MAXERRORS and reported in .nzlog, instead of failing the INSERT
+    // statement at its CAST. Target types come from the system catalog.
+    private sealed record TargetColumnTypes(string[] Types, Encoding[] Encodings);
+
+    private (string? Schema, string Table) SplitDestination()
+    {
+        var parts = new List<string>();
+        var part = new StringBuilder();
+        bool quoted = false;
+        bool partQuoted = false;
+        for (int i = 0; i < DestinationTableName.Length; i++)
+        {
+            char c = DestinationTableName[i];
+            if (c == '"')
+            {
+                if (quoted && i + 1 < DestinationTableName.Length && DestinationTableName[i + 1] == '"')
+                {
+                    part.Append('"');
+                    i++;
+                }
+                else
+                {
+                    quoted = !quoted;
+                    partQuoted = true;
+                }
+            }
+            else if (c == '.' && !quoted)
+            {
+                parts.Add(partQuoted ? part.ToString() : part.ToString().Trim().ToUpperInvariant());
+                part.Clear();
+                partQuoted = false;
+            }
+            else
+            {
+                part.Append(c);
+            }
+        }
+        parts.Add(partQuoted ? part.ToString() : part.ToString().Trim().ToUpperInvariant());
+        return parts.Count switch
+        {
+            1 => (null, parts[0]),
+            2 => (parts[0], parts[1]),
+            _ => throw new InvalidOperationException(
+                "MaxErrors type resolution supports a [schema.]table destination in the current database."),
+        };
+    }
+
+    private static string NormalizeRequestedColumn(string name)
+    {
+        string trimmed = name.Trim();
+        return trimmed.Length >= 2 && trimmed.StartsWith('"') && trimmed.EndsWith('"')
+            ? trimmed[1..^1].Replace("\"\"", "\"")
+            : trimmed.ToUpperInvariant();
+    }
+
+    private TargetColumnTypes MapTargetTypes(List<(string Name, string Type)> catalog, int columnCount)
+    {
+        if (catalog.Count == 0)
+            throw new InvalidOperationException(
+                $"MaxErrors requires the target column types, but table {DestinationTableName} was not found in the catalog.");
+        string[] types;
+        if (_columnNames.Count > 0)
+        {
+            types = new string[_columnNames.Count];
+            for (int i = 0; i < _columnNames.Count; i++)
+            {
+                string wanted = NormalizeRequestedColumn(_columnNames[i]);
+                var found = catalog.FirstOrDefault(c =>
+                    string.Equals(c.Name, wanted, StringComparison.OrdinalIgnoreCase));
+                if (found == default)
+                    throw new InvalidOperationException(
+                        $"MaxErrors requires the target column types, but column {_columnNames[i]} was not found on {DestinationTableName}.");
+                types[i] = found.Type;
+            }
+        }
+        else
+        {
+            if (catalog.Count < columnCount)
+                throw new InvalidOperationException(
+                    $"MaxErrors requires the target column types, but {DestinationTableName} has only {catalog.Count} catalog columns for {columnCount} source columns.");
+            types = catalog.Take(columnCount).Select(c => c.Type).ToArray();
+        }
+        return new TargetColumnTypes(types, types.Select(EncodingForTargetType).ToArray());
+    }
+
+    private Encoding EncodingForTargetType(string formatType)
+    {
+        string t = formatType.Trim().ToLowerInvariant();
+        if (t.StartsWith("national", StringComparison.Ordinal)
+            || t.StartsWith("nchar", StringComparison.Ordinal)
+            || t.StartsWith("nvarchar", StringComparison.Ordinal)
+            || t.StartsWith("json", StringComparison.Ordinal))
+            return NzOptionParser.ToEncoding(CharEncoding.Utf8);
+        if (t.Contains("char", StringComparison.Ordinal))
+            return NzOptionParser.ToEncoding(_connection.CharVarcharEncoding);
+        return NzOptionParser.ToEncoding(CharEncoding.Utf8);
+    }
+
+    private List<(string Name, string Type)> QueryTargetColumns(string schema, string table)
+    {
+        var sql = $"SELECT attname, format_type FROM _v_relation_column WHERE name = {NzParameter.ValueToSqlLiteral(table)} AND schema = {NzParameter.ValueToSqlLiteral(schema)} ORDER BY attnum";
+        using var command = _connection.CreateCommand(sql);
+        using var reader = command.ExecuteReader();
+        var columns = new List<(string, string)>();
+        while (reader.Read())
+            columns.Add((reader.GetString(0), reader.GetString(1)));
+        return columns;
+    }
+
+    private async Task<List<(string Name, string Type)>> QueryTargetColumnsAsync(
+        string schema, string table, CancellationToken cancellationToken)
+    {
+        var sql = $"SELECT attname, format_type FROM _v_relation_column WHERE name = {NzParameter.ValueToSqlLiteral(table)} AND schema = {NzParameter.ValueToSqlLiteral(schema)} ORDER BY attnum";
+        await using var command = _connection.CreateCommand(sql);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var columns = new List<(string, string)>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            columns.Add((reader.GetString(0), reader.GetString(1)));
+        return columns;
+    }
+
+    private string QueryCurrentSchema()
+    {
+        using var command = _connection.CreateCommand("SELECT CURRENT_SCHEMA");
+        return command.ExecuteScalar()?.ToString()
+            ?? throw new InvalidOperationException("MaxErrors type resolution could not determine the current schema.");
+    }
+
+    private async Task<string> QueryCurrentSchemaAsync(CancellationToken cancellationToken)
+    {
+        await using var command = _connection.CreateCommand("SELECT CURRENT_SCHEMA");
+        object? value = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return value?.ToString()
+            ?? throw new InvalidOperationException("MaxErrors type resolution could not determine the current schema.");
+    }
+
+    private TargetColumnTypes ResolveTargetColumns(int columnCount)
+    {
+        var (schema, table) = SplitDestination();
+        schema ??= QueryCurrentSchema();
+        return MapTargetTypes(QueryTargetColumns(schema, table), columnCount);
+    }
+
+    private async Task<TargetColumnTypes> ResolveTargetColumnsAsync(
+        int columnCount, CancellationToken cancellationToken)
+    {
+        var (schema, table) = SplitDestination();
+        schema ??= await QueryCurrentSchemaAsync(cancellationToken).ConfigureAwait(false);
+        var catalog = await QueryTargetColumnsAsync(schema, table, cancellationToken).ConfigureAwait(false);
+        return MapTargetTypes(catalog, columnCount);
+    }
+
     private string BuildInsertTarget(int columnCount)
     {
         string tableName = FormatIdentifierPath(DestinationTableName, allowQualified: true);
@@ -356,7 +822,7 @@ public sealed class NzBulkCopy
         return $"INSERT INTO {tableName} ({string.Join(", ", columns)})";
     }
 
-    private static string BuildBulkInsertSql(string insertTarget, BulkInsertData data)
+    private string BuildBulkInsertSql(string insertTarget, BulkInsertData data)
     {
         var select = new StringBuilder(data.ColumnCount * 8);
         for (int i = 0; i < data.ColumnCount; i++)
@@ -367,7 +833,7 @@ public sealed class NzBulkCopy
         }
 
         string marker = "NZ_BULK_" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
-        return $"{insertTarget} SELECT {select} FROM EXTERNAL '{marker}' ({data.ColumnDefinitions}) USING ({BulkInsertData.UsingClause})";
+        return $"{insertTarget} SELECT {select} FROM EXTERNAL '{marker}' ({data.ColumnDefinitions}) USING ({BulkInsertData.BuildUsingClause(MaxErrors, MaxErrors.HasValue)})";
     }
 
     private static string BuildRowInsertSql(string insertTarget, object?[] row)

@@ -46,8 +46,10 @@ count must match `ColumnNames` when that list is set.
 | `WriteToServerAsync(DbDataReader, CancellationToken)` | all remaining rows asynchronously |
 | `WriteToServerAsync(IAsyncEnumerable<object?[]>, CancellationToken)` | single-pass asynchronous rows, streamed (see below) |
 | `WriteToServerStreamingAsync(DbDataReader, CancellationToken)` | remaining reader rows, streamed without buffering (see below) |
+| `WriteToServerWithResult(...)` / `WriteToServerWithResultAsync(...)` | same sources; returns an `NzBulkCopyResult` (see [Result, warnings and notifications](#result-warnings-and-notifications)) |
+| `WriteToServerStreamingWithResultAsync(...)` | streaming sources; returns an `NzBulkCopyResult` |
 
-The return value is the number of rows inserted. The collection, `DataTable`
+The return value of the `WriteToServer` overloads is the number of rows inserted. The collection, `DataTable`
 and `IDataReader` overloads enumerate source rows before the statement starts,
 because the driver must infer external-column widths and decide whether
 fallback is needed before sending anything. The `IAsyncEnumerable<object?>`
@@ -214,6 +216,40 @@ The external table uses `REMOTESOURCE 'jdbc'`, `DELIMITER '\t'`,
 typed `nvarchar(n)` up to 16,000 characters per value and `varchar(n)` above
 that; total rendered row width is limited to 64,000 bytes.
 
+## Result, warnings and notifications
+
+The `...WithResult` overloads return an `NzBulkCopyResult` instead of a bare count:
+`RowsSent`, `RowsInserted`, `Rejected` (`RowsSent - RowsInserted`), the parsed
+bad-record `Warnings` (with `WarningCount` counting all of them, including ones
+past the capture cap) and per-file `Logs` metadata (kind: `.nzlog` / `.nzbad` /
+`.nzstats`, server file name, bytes, lines, truncation). Raw rejected-record
+contents are never retained. A failed load throws `NetezzaException` carrying
+the same `Warnings` and `RowsSent`.
+
+Capture is bounded: `MaxCapturedWarnings` (default 1000) and
+`MaxCapturedLogBytes` (default 1 MiB per operation) cap what is kept in memory;
+payload past a cap is drained without decoding and reported as truncated. A
+structured `ILogger` warning (counts and sizes only, never log content) is
+written whenever a load receives server log payloads.
+
+`MaxErrors` (default: unset) opts into partial loads. When set, the driver reads
+the target column types from the catalog, sends them as the external definitions
+with `ENCODING 'internal'` (each column encoded per its type: UTF-8 for
+national/JSON text, the connection's `CharVarcharEncoding` for `CHAR`/`VARCHAR`),
+and appends `MAXERRORS MaxErrors + 1` — NPS fails the statement when the bad-row
+count reaches MAXERRORS, so up to `MaxErrors` bad rows are skipped and reported
+as warnings. Without `MaxErrors`, definitions and encoding are exactly as before.
+Values that cannot be encoded in a target column encoding use the row-by-row
+fallback in the buffered path (fail-fast there, as before).
+
+`NotifyAfter` (default 0 = off) and the `RowsCopied` event follow the other
+ADO.NET bulk-copy APIs: the event fires every time the cumulative processed-row
+count crosses a multiple of `NotifyAfter`, with `NzRowsCopiedEventArgs.RowsCopied`
+and a settable `Abort`. Aborting an in-flight streaming/buffered transfer stops
+it and faults the connection (reopen it). `StreamingProgress` remains available.
+`BulkCopyTimeout` (seconds, 0 = inherit) overrides the command timeout for one
+bulk operation.
+
 ## External-table path and fallback
 
 - **Two or more rows** with supported values use one external-table transfer.
@@ -235,14 +271,16 @@ that; total rendered row width is limited to 64,000 bytes.
   ordinary external-table SQL (literal load/unload paths and declared
   `LOGDIR` destinations). It does not change `NzBulkCopy`: rows still stream
   from memory under the generated marker, no local file is opened, and server
-  log payloads during a bulk transfer are drained without creating files. The
-  `ExternalTableTransfers = false` kill switch still takes precedence.
+  log payloads during a bulk transfer are captured (bounded) in memory instead
+  of written to files. The `ExternalTableTransfers = false` kill switch still
+  takes precedence.
 
 The generated statement names a one-off marker such as `NZ_BULK_<guid>` in
 `FROM EXTERNAL '<marker>'`. A load transfer is accepted only when the server
 echoes that marker; the rows then stream from memory, so bulk copy needs no
 `LocalDataDir` and opens no local file. A server unload request during a bulk
-copy is refused and faults the connection, and server log payloads are drained
+copy is refused and faults the connection, and server log payloads are captured
+in memory (bounded; see [Result, warnings and notifications](#result-warnings-and-notifications))
 without creating files.
 
 The external-table transfer is a single server statement, so a load failure is
@@ -263,6 +301,7 @@ tokens apply to both paths.
   `StreamingColumnWidths`; `WriteToServerStreamingAsync(DbDataReader)` uses
   explicit widths or a bounded reader schema. Columns wider than 16,000
   characters need the buffered overload.
-- Server log payloads (`.nzlog` / `.nzbad`) are drained without creating local
-  files during a bulk transfer, so a load failure is reported through the
-  normal statement error.
+- Server log payloads (`.nzlog` / `.nzbad` / `.nzstats`) are captured in memory
+  (bounded by `MaxCapturedWarnings` / `MaxCapturedLogBytes`) during a bulk
+  transfer instead of being written to files; raw rejected-record contents are
+  not retained. See [Result, warnings and notifications](#result-warnings-and-notifications).

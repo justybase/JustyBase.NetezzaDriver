@@ -63,7 +63,8 @@ The execution paths accept `CancellationToken` for cooperative cancellation:
 `ExecuteRowsAsync` and its enumeration, `ReadAsync`, transaction
 `CommitAsync`/`RollbackAsync`, and `NzConnectionPool.RentAsync`.
 `NzTransaction.DisposeAsync()` is asynchronous but takes no token. The catalog
-helpers on `NzConnection.Meta` currently do **not** accept a token.
+helpers on `NzConnection.Meta` accept a token through their trailing
+`CancellationToken` overloads.
 
 ```csharp
 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));

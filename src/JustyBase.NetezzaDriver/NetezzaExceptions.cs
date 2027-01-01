@@ -75,6 +75,19 @@ public sealed class NetezzaException : DbException
 
     /// <summary>All diagnostic fields supplied by the backend, keyed by protocol field code.</summary>
     public IReadOnlyDictionary<char, string> Diagnostics { get; }
+
+    /// <summary>Bad-record warnings parsed from the server load log of a failed bulk copy.
+    /// Empty for every error that is not a bulk-copy load failure.</summary>
+    public IReadOnlyList<NzBulkCopyWarning> Warnings { get; private set; } = [];
+
+    /// <summary>The number of rows sent by a failed bulk copy, or null when this error is not one.</summary>
+    public long? RowsSent { get; private set; }
+
+    internal void SetBulkDiagnostics(IReadOnlyList<NzBulkCopyWarning> warnings, long rowsSent)
+    {
+        Warnings = warnings;
+        RowsSent = rowsSent;
+    }
 }
 /// <summary>Exception raised when the driver detects a misuse of its public interface.</summary>
 public sealed class InterfaceException : DbException

@@ -813,6 +813,78 @@ public sealed partial class NzConnection
         }
     }
 
+    // Bulk-copy log capture: the payload arrives on the wire for the generated
+    // marker statement (which declares no LOGDIR), so the file-oriented
+    // authorization does not apply. The same name/type/count validation does:
+    // a server-supplied name is never used as a path, and capture is bounded.
+    private BulkLogCapture.FileState BeginBulkLogCapture(
+        BulkLogCapture capture, string filename, int logType)
+    {
+        ValidateLogFileName(filename);
+        if (logType is not (1 or 2 or 3))
+            throw RefuseExternalTransfer($"unknown external-table log type {logType}");
+        if (_logTransferCount >= MaxLogTransfersPerStatement)
+        {
+            throw RefuseExternalTransfer(
+                $"the current statement already received the maximum of {MaxLogTransfersPerStatement} log file transfers");
+        }
+
+        string key = logType.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + filename;
+        if (!_usedLogTransfers.Add(key))
+        {
+            throw RefuseExternalTransfer(
+                $"the server repeated the log file transfer '{filename}' (type {logType})");
+        }
+
+        _logTransferCount++;
+        return capture.BeginFile(filename, logType);
+    }
+
+    private void CaptureFileTransferPayload(BulkLogCapture capture, string filename, int logType)
+    {
+        var state = BeginBulkLogCapture(capture, filename, logType);
+        while (true)
+        {
+            int length = ReadProtocolLength("fileTransfer.chunkLength");
+            if (length == 0)
+                break;
+            var data = ReadMessagePayload(length);
+            // The pooled buffer may be longer than the payload; only the first
+            // `length` bytes are valid (and only until the next payload read).
+            capture.Append(state, data.AsSpan(0, length));
+        }
+        capture.CompleteFile(state);
+        LogBulkLogReceived(state);
+    }
+
+    private async Task CaptureFileTransferPayloadAsync(
+        BulkLogCapture capture, string filename, int logType, CancellationToken cancellationToken)
+    {
+        var state = BeginBulkLogCapture(capture, filename, logType);
+        while (true)
+        {
+            int length = await ReadProtocolLengthAsync(
+                "fileTransfer.chunkLength",
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (length == 0)
+                break;
+            var data = await ReadMessagePayloadAsync(length, cancellationToken).ConfigureAwait(false);
+            // The pooled buffer may be longer than the payload; only the first
+            // `length` bytes are valid (and only until the next payload read).
+            capture.Append(state, data.AsSpan(0, length));
+        }
+        capture.CompleteFile(state);
+        LogBulkLogReceived(state);
+    }
+
+    private void LogBulkLogReceived(BulkLogCapture.FileState state)
+    {
+        // Counts and sizes only: log lines can quote rejected field values.
+        _logger?.LogWarning(
+            "Bulk copy received server log file {FileName} (kind {Kind}): {Bytes} bytes, {Lines} lines, {BadRecords} bad records, Truncated={Truncated}",
+            state.FileName, state.Kind.ToString(), state.BytesReceived, state.LineCount, state.BadRecords, state.Truncated);
+    }
+
     // Opens a server-supplied log/bad/stats file. By default the file always
     // lands inside LocalDataDir. With HonorDeclaredExternalPaths enabled it
     // lands in the matching LOGDIR declared by the current statement instead

@@ -1555,6 +1555,13 @@ public sealed partial class NzConnection : DbConnection
         {
             return Execute(command, sql);
         }
+        catch (BulkCopyAbortedException)
+        {
+            // The transfer stopped mid-stream; the protocol cannot be resynchronised.
+            _protocolFaulted = true;
+            try { Close(); } catch { /* preserve the abort */ }
+            throw;
+        }
         finally
         {
             _pendingBulkData = null;
@@ -1575,6 +1582,13 @@ public sealed partial class NzConnection : DbConnection
         try
         {
             return await ExecuteAsync(command, sql, cancellationToken).ConfigureAwait(false);
+        }
+        catch (BulkCopyAbortedException)
+        {
+            // The transfer stopped mid-stream; the protocol cannot be resynchronised.
+            _protocolFaulted = true;
+            try { await CloseAsync().ConfigureAwait(false); } catch { /* preserve the abort */ }
+            throw;
         }
         catch when (data.IsStreaming && _protocolFaulted)
         {
