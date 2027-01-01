@@ -83,5 +83,6 @@ public sealed class NzBulkCopyOptionsTests
         Assert.Contains("ENCODING 'UTF8'", BulkInsertData.BuildUsingClause(10), StringComparison.Ordinal);
         Assert.Contains("ENCODING 'internal'", BulkInsertData.BuildUsingClause(10, useInternalEncoding: true), StringComparison.Ordinal);
         Assert.EndsWith("MAXERRORS 11", BulkInsertData.BuildUsingClause(10, useInternalEncoding: true), StringComparison.Ordinal);
+        Assert.EndsWith("MAXERRORS 2147483648", BulkInsertData.BuildUsingClause(int.MaxValue), StringComparison.Ordinal);
     }
 }

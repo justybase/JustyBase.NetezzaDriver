@@ -13,17 +13,18 @@ namespace JustyBase.NetezzaDriver;
 /// but the caller keeps draining the protocol payload, so memory stays bounded no matter
 /// how large the server log is. Raw rejected-record lines are never retained.
 /// </summary>
-internal sealed class BulkLogCapture
+internal sealed partial class BulkLogCapture
 {
     private const int MaxLineChars = 16_384;
 
     // One bad-record line of the .nzlog "Found bad records" section, for example:
     //   1: 2(1) [1, ] expected field delimiter or end of record, "2"[X]
     //   2: 5(87) [3, NUMERIC(18,4)] month greater than 12, "2024-13-45"[]
-    private static readonly Regex BadRecordRegex = new(
+    [GeneratedRegex(
         @"^\s*\d+:\s+(\d+)\(\d+\)\s+\[(\d+),\s*([^\]]*)\]\s*(.*)$",
-        RegexOptions.CultureInvariant | RegexOptions.Compiled,
-        TimeSpan.FromSeconds(1));
+        RegexOptions.CultureInvariant,
+        1000)]
+    private static partial Regex BadRecordRegex();
 
     private readonly int _maxWarnings;
     private readonly long _maxBytes;
@@ -176,7 +177,7 @@ internal sealed class BulkLogCapture
         Match match;
         try
         {
-            match = BadRecordRegex.Match(line);
+            match = BadRecordRegex().Match(line);
         }
         catch (RegexMatchTimeoutException)
         {

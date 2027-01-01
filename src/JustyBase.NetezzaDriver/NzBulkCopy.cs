@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace JustyBase.NetezzaDriver;
@@ -132,7 +133,14 @@ public sealed class NzBulkCopy
         {
             _lastNotifiedRows += after;
             var args = new NzRowsCopiedEventArgs(_lastNotifiedRows);
-            handler(this, args);
+            try
+            {
+                handler(this, args);
+            }
+            catch (Exception ex)
+            {
+                throw new BulkCopyCallbackException(ex);
+            }
             if (args.Abort)
             {
                 abort = true;
@@ -156,8 +164,16 @@ public sealed class NzBulkCopy
             command.CommandTimeout = _bulkCopyTimeout;
     }
 
-    private static void AttachDiagnostics(NetezzaException error, BulkLogCapture capture, long rowsSent)
-        => error.SetBulkDiagnostics(capture.Snapshot().Warnings, rowsSent);
+    private static void AttachDiagnostics(NetezzaException error, BulkLogCapture? capture, long rowsSent)
+    {
+        if (capture is not null)
+            error.SetBulkDiagnostics(capture.Snapshot().Warnings, rowsSent);
+    }
+
+    private static void RethrowCallbackFailure(BulkCopyCallbackException ex)
+    {
+        ExceptionDispatchInfo.Capture(ex.InnerException ?? ex).Throw();
+    }
 
     private NzBulkCopyResult BuildResult(BulkLogCapture? capture, long rowsSent, long rowsInserted)
     {
@@ -190,7 +206,7 @@ public sealed class NzBulkCopy
     public async Task<int> WriteToServerAsync(
         IAsyncEnumerable<object?[]> rows,
         CancellationToken cancellationToken = default)
-        => checked((int)(await WriteToServerStreamingResultAsync(rows, cancellationToken).ConfigureAwait(false)).RowsInserted);
+        => checked((int)(await WriteToServerStreamingResultAsync(rows, captureLogs: false, cancellationToken).ConfigureAwait(false)).RowsInserted);
 
     /// <summary>
     /// Streams a single external-table INSERT using the declared column widths and returns
@@ -200,11 +216,12 @@ public sealed class NzBulkCopy
     public Task<NzBulkCopyResult> WriteToServerStreamingWithResultAsync(
         IAsyncEnumerable<object?[]> rows,
         CancellationToken cancellationToken = default)
-        => WriteToServerStreamingResultAsync(rows, cancellationToken);
+        => WriteToServerStreamingResultAsync(rows, captureLogs: true, cancellationToken);
 
     private async Task<NzBulkCopyResult> WriteToServerStreamingResultAsync(
         IAsyncEnumerable<object?[]> rows,
-        CancellationToken cancellationToken = default)
+        bool captureLogs,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(rows);
         cancellationToken.ThrowIfCancellationRequested();
@@ -213,7 +230,13 @@ public sealed class NzBulkCopy
         int[] widths = StreamingColumnWidths.ToArray();
         if (widths.Length == 0 || (_columnNames.Count != 0 && _columnNames.Count != widths.Length))
             throw new InvalidOperationException("Set StreamingColumnWidths for each source column.");
+        BulkInsertData.ValidateStreamingWidths(widths);
         string target = BuildInsertTarget(widths.Length);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await using var source = rows.GetAsyncEnumerator(lifetime.Token);
+        if (!await source.MoveNextAsync().ConfigureAwait(false))
+            return EmptyResult();
+        cancellationToken.ThrowIfCancellationRequested();
         string[]? targetTypes = null;
         Encoding[]? encodings = null;
         if (MaxErrors.HasValue)
@@ -222,13 +245,8 @@ public sealed class NzBulkCopy
             targetTypes = resolved.Types;
             encodings = resolved.Encodings;
         }
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        await using var source = rows.GetAsyncEnumerator(lifetime.Token);
         var data = BulkInsertData.CreateStreaming(widths, source, lifetime, StreamingProgress, RaiseRowsCopied, targetTypes, encodings);
-        if (!await source.MoveNextAsync().ConfigureAwait(false))
-            return EmptyResult();
-        cancellationToken.ThrowIfCancellationRequested();
-        return await ExecuteStreamingResultAsync(target, data, cancellationToken).ConfigureAwait(false);
+        return await ExecuteStreamingResultAsync(target, data, captureLogs, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -243,7 +261,7 @@ public sealed class NzBulkCopy
     public async Task<int> WriteToServerStreamingAsync(
         DbDataReader reader,
         CancellationToken cancellationToken = default)
-        => checked((int)(await WriteToServerStreamingResultAsync(reader, cancellationToken).ConfigureAwait(false)).RowsInserted);
+        => checked((int)(await WriteToServerStreamingResultAsync(reader, captureLogs: false, cancellationToken).ConfigureAwait(false)).RowsInserted);
 
     /// <summary>
     /// Streams the remaining rows of a <see cref="DbDataReader"/> through a single
@@ -253,11 +271,12 @@ public sealed class NzBulkCopy
     public Task<NzBulkCopyResult> WriteToServerStreamingWithResultAsync(
         DbDataReader reader,
         CancellationToken cancellationToken = default)
-        => WriteToServerStreamingResultAsync(reader, cancellationToken);
+        => WriteToServerStreamingResultAsync(reader, captureLogs: true, cancellationToken);
 
     private async Task<NzBulkCopyResult> WriteToServerStreamingResultAsync(
         DbDataReader reader,
-        CancellationToken cancellationToken = default)
+        bool captureLogs,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(reader);
         cancellationToken.ThrowIfCancellationRequested();
@@ -296,7 +315,13 @@ public sealed class NzBulkCopy
             widths = BulkCopySchemaWidths.Derive(reader);
         }
 
+        BulkInsertData.ValidateStreamingWidths(widths);
         string target = BuildInsertTarget(columnCount);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        await using var source = new DbDataReaderRowSource(reader, lifetime.Token);
+        if (!await source.MoveNextAsync().ConfigureAwait(false))
+            return EmptyResult();
+        cancellationToken.ThrowIfCancellationRequested();
         string[]? targetTypes = null;
         Encoding[]? encodings = null;
         if (MaxErrors.HasValue)
@@ -305,13 +330,8 @@ public sealed class NzBulkCopy
             targetTypes = resolved.Types;
             encodings = resolved.Encodings;
         }
-        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        await using var source = new DbDataReaderRowSource(reader, lifetime.Token);
         var data = BulkInsertData.CreateStreaming(widths, source, lifetime, StreamingProgress, RaiseRowsCopied, targetTypes, encodings);
-        if (!await source.MoveNextAsync().ConfigureAwait(false))
-            return EmptyResult();
-        cancellationToken.ThrowIfCancellationRequested();
-        return await ExecuteStreamingResultAsync(target, data, cancellationToken).ConfigureAwait(false);
+        return await ExecuteStreamingResultAsync(target, data, captureLogs, cancellationToken).ConfigureAwait(false);
     }
 
     private void ValidateStreamingSetup()
@@ -324,9 +344,10 @@ public sealed class NzBulkCopy
     private async Task<NzBulkCopyResult> ExecuteStreamingResultAsync(
         string target,
         BulkInsertData data,
+        bool captureLogs,
         CancellationToken cancellationToken)
     {
-        var capture = CreateCapture();
+        var capture = captureLogs || MaxErrors.HasValue ? CreateCapture() : null;
         data.LogCapture = capture;
         await using var command = (NzCommand)_connection.CreateCommand();
         ApplyBulkTimeout(command);
@@ -341,10 +362,10 @@ public sealed class NzBulkCopy
         }
         catch (NetezzaException ex)
         {
-            AttachDiagnostics(ex, capture, data.RowCount);
+            AttachDiagnostics(ex, capture, data.SentRows);
             throw;
         }
-        return BuildResult(capture, data.RowCount, inserted);
+        return BuildResult(capture, data.SentRows, inserted);
     }
 
     private sealed class DbDataReaderRowSource(DbDataReader reader, CancellationToken cancellationToken)
@@ -379,7 +400,7 @@ public sealed class NzBulkCopy
     {
         ArgumentNullException.ThrowIfNull(rows);
         var materialized = rows.ToList();
-        return checked((int)WriteMaterializedResult(materialized).RowsInserted);
+        return checked((int)WriteMaterializedResult(materialized, captureLogs: false).RowsInserted);
     }
 
     /// <summary>Writes a collection of positional rows and returns the full result, including any
@@ -388,7 +409,7 @@ public sealed class NzBulkCopy
     {
         ArgumentNullException.ThrowIfNull(rows);
         var materialized = rows.ToList();
-        return WriteMaterializedResult(materialized);
+        return WriteMaterializedResult(materialized, captureLogs: true);
     }
 
     /// <summary>
@@ -417,7 +438,7 @@ public sealed class NzBulkCopy
         var rows = new List<object?[]>();
         while (reader.Read())
             rows.Add(ReadCurrentRow(reader));
-        return checked((int)WriteMaterializedResult(rows).RowsInserted);
+        return checked((int)WriteMaterializedResult(rows, captureLogs: false).RowsInserted);
     }
 
     /// <summary>Writes all remaining rows from a data reader in field order and returns the full
@@ -428,7 +449,7 @@ public sealed class NzBulkCopy
         var rows = new List<object?[]>();
         while (reader.Read())
             rows.Add(ReadCurrentRow(reader));
-        return WriteMaterializedResult(rows);
+        return WriteMaterializedResult(rows, captureLogs: true);
     }
 
     /// <summary>
@@ -441,7 +462,7 @@ public sealed class NzBulkCopy
     {
         ArgumentNullException.ThrowIfNull(rows);
         cancellationToken.ThrowIfCancellationRequested();
-        return checked((int)(await WriteMaterializedResultAsync(rows.ToList(), cancellationToken).ConfigureAwait(false)).RowsInserted);
+        return checked((int)(await WriteMaterializedResultAsync(rows.ToList(), captureLogs: false, cancellationToken).ConfigureAwait(false)).RowsInserted);
     }
 
     /// <summary>Asynchronously writes positional rows and returns the full result, including any
@@ -452,7 +473,7 @@ public sealed class NzBulkCopy
     {
         ArgumentNullException.ThrowIfNull(rows);
         cancellationToken.ThrowIfCancellationRequested();
-        return WriteMaterializedResultAsync(rows.ToList(), cancellationToken);
+        return WriteMaterializedResultAsync(rows.ToList(), captureLogs: true, cancellationToken);
     }
 
     /// <summary>
@@ -464,7 +485,7 @@ public sealed class NzBulkCopy
     {
         ArgumentNullException.ThrowIfNull(table);
         cancellationToken.ThrowIfCancellationRequested();
-        return checked((int)(await WriteMaterializedResultAsync(ReadDataTable(table).ToList(), cancellationToken).ConfigureAwait(false)).RowsInserted);
+        return checked((int)(await WriteMaterializedResultAsync(ReadDataTable(table).ToList(), captureLogs: false, cancellationToken).ConfigureAwait(false)).RowsInserted);
     }
 
     /// <summary>Asynchronously writes all rows from a <see cref="DataTable"/> and returns the full
@@ -475,7 +496,7 @@ public sealed class NzBulkCopy
     {
         ArgumentNullException.ThrowIfNull(table);
         cancellationToken.ThrowIfCancellationRequested();
-        return WriteMaterializedResultAsync(ReadDataTable(table).ToList(), cancellationToken);
+        return WriteMaterializedResultAsync(ReadDataTable(table).ToList(), captureLogs: true, cancellationToken);
     }
 
     /// <summary>
@@ -492,7 +513,7 @@ public sealed class NzBulkCopy
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(ReadCurrentRow(reader));
         }
-        return checked((int)(await WriteMaterializedResultAsync(rows, cancellationToken).ConfigureAwait(false)).RowsInserted);
+        return checked((int)(await WriteMaterializedResultAsync(rows, captureLogs: false, cancellationToken).ConfigureAwait(false)).RowsInserted);
     }
 
     /// <summary>Asynchronously reads and writes all remaining rows from a data reader and returns
@@ -508,10 +529,10 @@ public sealed class NzBulkCopy
             cancellationToken.ThrowIfCancellationRequested();
             rows.Add(ReadCurrentRow(reader));
         }
-        return await WriteMaterializedResultAsync(rows, cancellationToken).ConfigureAwait(false);
+        return await WriteMaterializedResultAsync(rows, captureLogs: true, cancellationToken).ConfigureAwait(false);
     }
 
-    private NzBulkCopyResult WriteMaterializedResult(List<object?[]> rows)
+    private NzBulkCopyResult WriteMaterializedResult(List<object?[]> rows, bool captureLogs)
     {
         ValidateConnectionAndDestination();
         ResetNotifyState();
@@ -536,7 +557,7 @@ public sealed class NzBulkCopy
         ApplyBulkTimeout(command);
         if (data is not null)
         {
-            var capture = CreateCapture();
+            var capture = captureLogs || MaxErrors.HasValue ? CreateCapture() : null;
             data.LogCapture = capture;
             data.RowsCopiedNotify = RaiseRowsCopied;
             long inserted;
@@ -548,10 +569,10 @@ public sealed class NzBulkCopy
             }
             catch (NetezzaException ex)
             {
-                AttachDiagnostics(ex, capture, rows.Count);
+                AttachDiagnostics(ex, capture, data.SentRows);
                 throw;
             }
-            return BuildResult(capture, rows.Count, inserted);
+            return BuildResult(capture, data.SentRows, inserted);
         }
 
         long total = 0;
@@ -560,14 +581,22 @@ public sealed class NzBulkCopy
             command.CommandText = BuildRowInsertSql(sqlTarget, row);
             int affected = command.ExecuteNonQuery();
             total += affected > 0 ? affected : 1;
-            if (RaiseRowsCopied(total))
-                throw new BulkCopyAbortedException();
+            try
+            {
+                if (RaiseRowsCopied(total))
+                    throw new BulkCopyAbortedException();
+            }
+            catch (BulkCopyCallbackException ex)
+            {
+                RethrowCallbackFailure(ex);
+            }
         }
         return BuildResult(null, rows.Count, total);
     }
 
     private async Task<NzBulkCopyResult> WriteMaterializedResultAsync(
         List<object?[]> rows,
+        bool captureLogs,
         CancellationToken cancellationToken)
     {
         ValidateConnectionAndDestination();
@@ -594,7 +623,7 @@ public sealed class NzBulkCopy
         ApplyBulkTimeout(command);
         if (data is not null)
         {
-            var capture = CreateCapture();
+            var capture = captureLogs || MaxErrors.HasValue ? CreateCapture() : null;
             data.LogCapture = capture;
             data.RowsCopiedNotify = RaiseRowsCopied;
             long inserted;
@@ -606,10 +635,10 @@ public sealed class NzBulkCopy
             }
             catch (NetezzaException ex)
             {
-                AttachDiagnostics(ex, capture, rows.Count);
+                AttachDiagnostics(ex, capture, data.SentRows);
                 throw;
             }
-            return BuildResult(capture, rows.Count, inserted);
+            return BuildResult(capture, data.SentRows, inserted);
         }
 
         long total = 0;
@@ -619,8 +648,15 @@ public sealed class NzBulkCopy
             command.CommandText = BuildRowInsertSql(sqlTarget, row);
             int affected = await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             total += affected > 0 ? affected : 1;
-            if (RaiseRowsCopied(total))
-                throw new BulkCopyAbortedException();
+            try
+            {
+                if (RaiseRowsCopied(total))
+                    throw new BulkCopyAbortedException();
+            }
+            catch (BulkCopyCallbackException ex)
+            {
+                RethrowCallbackFailure(ex);
+            }
         }
         return BuildResult(null, rows.Count, total);
     }
@@ -665,37 +701,61 @@ public sealed class NzBulkCopy
     private (string? Schema, string Table) SplitDestination()
     {
         var parts = new List<string>();
-        var part = new StringBuilder();
-        bool quoted = false;
-        bool partQuoted = false;
-        for (int i = 0; i < DestinationTableName.Length; i++)
+        int index = 0;
+        while (index < DestinationTableName.Length)
         {
-            char c = DestinationTableName[i];
-            if (c == '"')
+            while (index < DestinationTableName.Length && char.IsWhiteSpace(DestinationTableName[index]))
+                index++;
+            if (index >= DestinationTableName.Length)
+                throw new ArgumentException("Invalid SQL identifier path.", nameof(DestinationTableName));
+
+            if (DestinationTableName[index] == '"')
             {
-                if (quoted && i + 1 < DestinationTableName.Length && DestinationTableName[i + 1] == '"')
+                index++;
+                var part = new StringBuilder();
+                bool closed = false;
+                while (index < DestinationTableName.Length)
                 {
-                    part.Append('"');
-                    i++;
+                    char c = DestinationTableName[index++];
+                    if (c != '"')
+                    {
+                        part.Append(c);
+                        continue;
+                    }
+                    if (index < DestinationTableName.Length && DestinationTableName[index] == '"')
+                    {
+                        part.Append('"');
+                        index++;
+                        continue;
+                    }
+                    closed = true;
+                    break;
                 }
-                else
-                {
-                    quoted = !quoted;
-                    partQuoted = true;
-                }
-            }
-            else if (c == '.' && !quoted)
-            {
-                parts.Add(partQuoted ? part.ToString() : part.ToString().Trim().ToUpperInvariant());
-                part.Clear();
-                partQuoted = false;
+                if (!closed)
+                    throw new ArgumentException("Unterminated quoted SQL identifier.", nameof(DestinationTableName));
+                while (index < DestinationTableName.Length && char.IsWhiteSpace(DestinationTableName[index]))
+                    index++;
+                parts.Add(part.ToString());
             }
             else
             {
-                part.Append(c);
+                int start = index;
+                while (index < DestinationTableName.Length && DestinationTableName[index] != '.')
+                    index++;
+                string unquoted = DestinationTableName[start..index].Trim();
+                if (unquoted.Length == 0 || unquoted.Contains('"'))
+                    throw new ArgumentException("Invalid SQL identifier.", nameof(DestinationTableName));
+                parts.Add(unquoted.ToUpperInvariant());
             }
+
+            if (index == DestinationTableName.Length)
+                break;
+            if (DestinationTableName[index] != '.')
+                throw new ArgumentException("Invalid SQL identifier path.", nameof(DestinationTableName));
+            index++;
+            if (index == DestinationTableName.Length)
+                throw new ArgumentException("Invalid SQL identifier path.", nameof(DestinationTableName));
         }
-        parts.Add(partQuoted ? part.ToString() : part.ToString().Trim().ToUpperInvariant());
         return parts.Count switch
         {
             1 => (null, parts[0]),

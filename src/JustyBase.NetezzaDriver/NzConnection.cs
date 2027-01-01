@@ -11,6 +11,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Text;
 
 namespace JustyBase.NetezzaDriver;
@@ -1562,6 +1563,15 @@ public sealed partial class NzConnection : DbConnection
             try { Close(); } catch { /* preserve the abort */ }
             throw;
         }
+        catch (BulkCopyCallbackException ex)
+        {
+            // A RowsCopied/StreamingProgress callback threw while the transfer was
+            // in flight; fault the connection and surface the original exception.
+            _protocolFaulted = true;
+            try { Close(); } catch { /* preserve the callback failure */ }
+            ExceptionDispatchInfo.Capture(ex.InnerException ?? ex).Throw();
+            return false;
+        }
         finally
         {
             _pendingBulkData = null;
@@ -1589,6 +1599,15 @@ public sealed partial class NzConnection : DbConnection
             _protocolFaulted = true;
             try { await CloseAsync().ConfigureAwait(false); } catch { /* preserve the abort */ }
             throw;
+        }
+        catch (BulkCopyCallbackException ex)
+        {
+            // A RowsCopied/StreamingProgress callback threw while the transfer was
+            // in flight; fault the connection and surface the original exception.
+            _protocolFaulted = true;
+            try { await CloseAsync().ConfigureAwait(false); } catch { /* preserve the callback failure */ }
+            ExceptionDispatchInfo.Capture(ex.InnerException ?? ex).Throw();
+            return false;
         }
         catch when (data.IsStreaming && _protocolFaulted)
         {

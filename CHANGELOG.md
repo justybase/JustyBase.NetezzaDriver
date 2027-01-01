@@ -2,27 +2,47 @@
 
 All notable changes to `JustyBase.NetezzaDriver` are documented here.
 
-## Unreleased
+## 2.3.0
 
 ### Added
 
-- Bulk-copy load-log diagnostics. Every `NzBulkCopy` transfer now captures the
-  server `.nzlog`/`.nzbad`/`.nzstats` payloads (bounded, in memory) instead of
-  draining them silently, and parses bad records from the load log.
-  `WriteToServerWithResult` / `WriteToServerWithResultAsync` (and their streaming
-  counterparts) return an `NzBulkCopyResult` with rows sent/inserted, parsed
-  `NzBulkCopyWarning`s and per-file log metadata; a failed load attaches the same
-  warnings and the sent-row count to the thrown `NetezzaException`.
-- `NzBulkCopy.MaxErrors`: when set, the transfer uses the target column types
-  and sends `MAXERRORS MaxErrors + 1`, so up to that many bad rows are skipped
-  and reported instead of failing the whole statement. Default (unset) keeps the
-  previous behavior exactly.
+- Bulk-copy load-log diagnostics. The `WriteToServerWithResult` /
+  `WriteToServerWithResultAsync` overloads (and streaming counterparts) capture
+  the server `.nzlog`/`.nzbad`/`.nzstats` payloads (bounded, in memory) and
+  parse bad records from the load log into an `NzBulkCopyResult` with rows
+  sent/inserted, `NzBulkCopyWarning`s and per-file log metadata; a failed load
+  attaches the same warnings and the actual sent-row count to the thrown
+  `NetezzaException`. Legacy `WriteToServer`/`WriteToServerAsync` overloads
+  returning `int` keep the previous drain-only behavior (no capture/parsing)
+  unless `MaxErrors` is set.
+- `NzBulkCopy.MaxErrors`: when set, the transfer uses the target column types,
+  formats values for the target type (`BOOLEAN` as `1`/`0`, `DateTime` for `DATE`
+  as date-only, positional floating-point text for `NUMERIC`/`DECIMAL`), and
+  sends `MAXERRORS MaxErrors + 1`, so up to that many bad rows are skipped and
+  reported instead of failing the whole statement; streaming values are no
+  longer rejected client-side for exceeding `StreamingColumnWidths` in this
+  mode. Default (unset) keeps the previous behavior exactly.
 - `NzBulkCopy.NotifyAfter` and the `RowsCopied` event (`NzRowsCopiedEventArgs`
   with `RowsCopied` and `Abort`), following the other ADO.NET bulk-copy APIs.
+  A callback exception faults and closes the in-flight connection before the
+  original exception is rethrown.
 - `NzBulkCopy.BulkCopyTimeout`, `MaxCapturedWarnings` and `MaxCapturedLogBytes`
   to bound capture memory; exceeding a cap truncates capture, never the load.
-- A structured warning is logged (without log content) whenever a bulk load
-  receives server log payloads.
+- A structured warning is logged (without log content) whenever a
+  capture-enabled bulk load receives server log payloads.
+
+### Fixed
+
+- `RowsSent` on a failed buffered bulk copy now reports the rows actually sent
+  (not the full input batch when the server failed before requesting data).
+- Empty streaming sources with `MaxErrors` return an empty result without
+  catalog lookups.
+- `MaxErrors = int.MaxValue` no longer overflows the generated `MAXERRORS`
+  value.
+- Quoted destination names with surrounding whitespace resolve target columns
+  correctly in `MaxErrors` mode.
+- Bulk log parsing uses a source-generated regex (`GeneratedRegex`) instead of
+  `RegexOptions.Compiled`, keeping NativeAOT compatibility.
 
 ## 2.2.2
 

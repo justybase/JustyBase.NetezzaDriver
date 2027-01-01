@@ -27,7 +27,7 @@ internal sealed partial class BulkInsertData
             ? UsingClause.Replace("ENCODING 'UTF8'", "ENCODING 'internal'", StringComparison.Ordinal)
             : UsingClause;
         return maxErrors.HasValue
-            ? clause + " MAXERRORS " + (maxErrors.Value + 1).ToString(CultureInfo.InvariantCulture)
+            ? clause + " MAXERRORS " + ((long)maxErrors.Value + 1).ToString(CultureInfo.InvariantCulture)
             : clause;
     }
 
@@ -67,6 +67,8 @@ internal sealed partial class BulkInsertData
     }
 
     internal int RowCount => _streaming?.Sent ?? _rows.Count;
+    private int _bufferedSent;
+    internal int SentRows => _streaming?.Sent ?? _bufferedSent;
     internal int ColumnCount { get; }
     internal string ColumnDefinitions { get; }
 
@@ -101,7 +103,7 @@ internal sealed partial class BulkInsertData
             long rowBytes = Math.Max(0, columnCount - 1) + 1; // delimiters and newline
             for (int column = 0; column < columnCount; column++)
             {
-                if (!TryFormatValue(row[column], out var text))
+                if (!TryFormatValue(row[column], out var text, targetTypes?[column]))
                     return null;
 
                 if (text is null)
@@ -269,7 +271,8 @@ internal sealed partial class BulkInsertData
                     used = 0;
                 }
             }
-            if (RowsCopiedNotify?.Invoke(++rowsCompleted) == true)
+            _bufferedSent = (int)++rowsCompleted;
+            if (RowsCopiedNotify?.Invoke(rowsCompleted) == true)
                 throw new BulkCopyAbortedException();
         }
 
@@ -319,7 +322,8 @@ internal sealed partial class BulkInsertData
                     used = 0;
                 }
             }
-            if (RowsCopiedNotify?.Invoke(++rowsCompleted) == true)
+            _bufferedSent = (int)++rowsCompleted;
+            if (RowsCopiedNotify?.Invoke(rowsCompleted) == true)
                 throw new BulkCopyAbortedException();
         }
 
@@ -358,7 +362,7 @@ internal sealed partial class BulkInsertData
         await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static bool TryFormatValue(object? value, out string? text)
+    private static bool TryFormatValue(object? value, out string? text, string? targetType = null)
     {
         if (value is null or DBNull)
         {
@@ -366,6 +370,7 @@ internal sealed partial class BulkInsertData
             return true;
         }
 
+        string normalizedType = NormalizeTargetType(targetType);
         switch (value)
         {
             case string s:
@@ -375,25 +380,41 @@ internal sealed partial class BulkInsertData
                 text = c.ToString();
                 return true;
             case bool b:
-                text = b ? "TRUE" : "FALSE";
+                // Target-typed external BOOLEAN columns use the default BOOLSTYLE 1_0.
+                text = IsBooleanTarget(normalizedType)
+                    ? (b ? "1" : "0")
+                    : (b ? "TRUE" : "FALSE");
                 return true;
             case byte or sbyte or short or ushort or int or uint or long or ulong or decimal:
                 text = Convert.ToString(value, CultureInfo.InvariantCulture);
                 return true;
             case float f when float.IsFinite(f):
-                text = f.ToString("R", CultureInfo.InvariantCulture);
-                return true;
+                {
+                    string raw = f.ToString("R", CultureInfo.InvariantCulture);
+                    text = IsNumericTarget(normalizedType) ? MakePositional(raw) : raw;
+                    return true;
+                }
             case double d when double.IsFinite(d):
-                text = d.ToString("R", CultureInfo.InvariantCulture);
-                return true;
+                {
+                    string raw = d.ToString("R", CultureInfo.InvariantCulture);
+                    text = IsNumericTarget(normalizedType) ? MakePositional(raw) : raw;
+                    return true;
+                }
             case DateOnly date:
-                text = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                text = IsTimestampTarget(normalizedType)
+                    ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + " 00:00:00.000000"
+                    : date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
                 return true;
             case TimeOnly time:
                 text = time.ToString("HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
                 return true;
             case DateTime timestamp:
-                text = timestamp.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+                if (IsDateTarget(normalizedType))
+                    text = timestamp.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                else if (IsTimeTarget(normalizedType))
+                    text = timestamp.ToString("HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
+                else
+                    text = timestamp.ToString("yyyy-MM-dd HH:mm:ss.ffffff", CultureInfo.InvariantCulture);
                 return true;
             case TimeSpan timeSpan when timeSpan >= TimeSpan.Zero && timeSpan < TimeSpan.FromDays(1):
                 text = timeSpan.ToString(@"hh\:mm\:ss\.ffffff", CultureInfo.InvariantCulture);
@@ -405,6 +426,51 @@ internal sealed partial class BulkInsertData
                 text = null;
                 return false;
         }
+    }
+
+    private static string NormalizeTargetType(string? targetType) =>
+        string.IsNullOrWhiteSpace(targetType) ? string.Empty : targetType.Trim().ToUpperInvariant();
+
+    private static bool IsBooleanTarget(string targetType) =>
+        targetType.StartsWith("BOOL", StringComparison.Ordinal);
+
+    private static bool IsDateTarget(string targetType) =>
+        string.Equals(targetType, "DATE", StringComparison.Ordinal);
+
+    private static bool IsTimeTarget(string targetType) =>
+        string.Equals(targetType, "TIME", StringComparison.Ordinal);
+
+    private static bool IsTimestampTarget(string targetType) =>
+        targetType.StartsWith("TIMESTAMP", StringComparison.Ordinal);
+
+    private static bool IsNumericTarget(string targetType) =>
+        targetType.StartsWith("NUMERIC", StringComparison.Ordinal)
+        || targetType.StartsWith("DECIMAL", StringComparison.Ordinal);
+
+    // External-table NUMERIC/DECIMAL parsers refuse an exponent (1E-07), so
+    // target-typed numeric columns receive the positional spelling instead.
+    private static string MakePositional(string numericText)
+    {
+        int exponentIndex = numericText.IndexOfAny(['E', 'e']);
+        if (exponentIndex < 0)
+            return numericText;
+
+        string mantissa = numericText[..exponentIndex];
+        int exponent = int.Parse(numericText[(exponentIndex + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture);
+        bool negative = mantissa.StartsWith('-');
+        if (negative)
+            mantissa = mantissa[1..];
+        int dot = mantissa.IndexOf('.');
+        string digits = dot < 0 ? mantissa : mantissa.Remove(dot, 1);
+        int point = (dot < 0 ? mantissa.Length : dot) + exponent;
+        string body;
+        if (point <= 0)
+            body = "0." + new string('0', -point) + digits;
+        else if (point >= digits.Length)
+            body = digits + new string('0', point - digits.Length);
+        else
+            body = digits[..point] + "." + digits[point..];
+        return (negative ? "-" : "") + body;
     }
 
     private static bool CanEscape(string text)
@@ -444,4 +510,13 @@ internal sealed class BulkCopyAbortedException : OperationCanceledException
 {
     internal BulkCopyAbortedException()
         : base("Bulk copy aborted by the RowsCopied event handler.") { }
+}
+
+/// <summary>Wraps an exception thrown by a bulk-copy callback (RowsCopied or
+/// StreamingProgress) so the connection can fault and close the in-flight
+/// transfer before the original exception is rethrown to the caller.</summary>
+internal sealed class BulkCopyCallbackException : Exception
+{
+    internal BulkCopyCallbackException(Exception innerException)
+        : base("Bulk copy callback failed.", innerException) { }
 }

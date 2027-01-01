@@ -9,17 +9,25 @@ internal sealed partial class BulkInsertData
     private StreamingSource? _streaming;
     internal bool IsStreaming => _streaming is not null;
 
-    internal static BulkInsertData CreateStreaming(int[] widths, IAsyncEnumerator<object?[]> source,
-        CancellationTokenSource lifetime, IProgress<int>? progress, Func<long, bool>? rowsCopiedNotify = null,
-        IReadOnlyList<string>? targetTypes = null, IReadOnlyList<Encoding>? columnEncodings = null)
+    internal static void ValidateStreamingWidths(int[] widths)
     {
-        var definitions = new StringBuilder();
         long total = 0;
         for (int i = 0; i < widths.Length; i++)
         {
             total += widths[i];
             if (widths[i] is < 1 or > MaxNVarCharCharacters || total > MaxVarcharBytes)
                 throw new ArgumentOutOfRangeException(nameof(widths), "Invalid streaming column or total row width.");
+        }
+    }
+
+    internal static BulkInsertData CreateStreaming(int[] widths, IAsyncEnumerator<object?[]> source,
+        CancellationTokenSource lifetime, IProgress<int>? progress, Func<long, bool>? rowsCopiedNotify = null,
+        IReadOnlyList<string>? targetTypes = null, IReadOnlyList<Encoding>? columnEncodings = null)
+    {
+        ValidateStreamingWidths(widths);
+        var definitions = new StringBuilder();
+        for (int i = 0; i < widths.Length; i++)
+        {
             if (i > 0)
                 definitions.Append(", ");
             definitions.Append(CultureInfo.InvariantCulture, $"c{i} nvarchar({widths[i]})");
@@ -38,13 +46,13 @@ internal sealed partial class BulkInsertData
         }
         return new BulkInsertData([], widths.Length, definitions.ToString())
         {
-            _streaming = new StreamingSource(widths, source, lifetime, progress, rowsCopiedNotify, columnEncodings)
+            _streaming = new StreamingSource(widths, source, lifetime, progress, rowsCopiedNotify, columnEncodings, targetTypes)
         };
     }
 
     private sealed class StreamingSource(int[] widths, IAsyncEnumerator<object?[]> source,
         CancellationTokenSource lifetime, IProgress<int>? progress, Func<long, bool>? rowsCopiedNotify,
-        IReadOnlyList<Encoding>? columnEncodings)
+        IReadOnlyList<Encoding>? columnEncodings, IReadOnlyList<string>? targetTypes)
     {
         private bool _started;
         internal int Sent { get; private set; }
@@ -96,9 +104,24 @@ internal sealed partial class BulkInsertData
             if (sent == Sent)
                 return;
             Sent = sent;
-            progress?.Report(sent);
-            if (rowsCopiedNotify?.Invoke(sent) == true)
-                throw new BulkCopyAbortedException();
+            try
+            {
+                progress?.Report(sent);
+                if (rowsCopiedNotify?.Invoke(sent) == true)
+                    throw new BulkCopyAbortedException();
+            }
+            catch (BulkCopyAbortedException)
+            {
+                throw;
+            }
+            catch (BulkCopyCallbackException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new BulkCopyCallbackException(ex);
+            }
         }
 
         private int EncodeRow(object?[] row, int number, StringBuilder line, byte[] encoded)
@@ -159,14 +182,18 @@ internal sealed partial class BulkInsertData
                 if (row[i] is int or long)
                 {
                     long id = row[i] is int value ? value : (long)row[i]!;
-                    if (!id.TryFormat(digits, out int length, provider: CultureInfo.InvariantCulture) || length > widths[i])
+                    if (!id.TryFormat(digits, out int length, provider: CultureInfo.InvariantCulture))
                         throw InvalidValue(number, i);
                     line.Append(digits[..length]);
                 }
                 else
                 {
-                    if (!TryFormatValue(row[i], out string? text) ||
-                        (text is not null && (text.Length > widths[i] || !CanEscape(text))))
+                    // With target types the server enforces the column width and
+                    // reports too-wide values as bad records (MAXERRORS) instead
+                    // of the client rejecting them; the transfer cap still bounds
+                    // one field to the protocol row limit.
+                    if (!TryFormatValue(row[i], out string? text, targetTypes?[i]) ||
+                        (text is not null && (text.Length > MaxVarcharBytes || !CanEscape(text))))
                         throw InvalidValue(number, i);
                     if (text is null)
                         line.Append(NullField);
@@ -174,6 +201,8 @@ internal sealed partial class BulkInsertData
                         AppendEscaped(line, text);
                 }
 
+                if (line.Length > MaxVarcharBytes)
+                    throw new ArgumentException($"Source row {number} exceeds the UTF-8 transfer limit.", nameof(row));
                 string field = line.ToString();
                 Encoding encoding = encodings[i];
                 if (!CanEncodeRoundTrip(field, encoding))

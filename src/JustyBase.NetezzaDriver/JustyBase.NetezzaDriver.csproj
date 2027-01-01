@@ -8,7 +8,7 @@
 	<IsAotCompatible>true</IsAotCompatible>
 	<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 	<Title>ADO.NET driver for IBM Netezza</Title>
-	<Version>2.2.2</Version>
+	<Version>2.3.0</Version>
 	<Description>Pure managed ADO.NET driver for IBM Netezza Performance Server (NPS): synchronous and asynchronous queries, streaming, connection pooling, TLS, catalog metadata, timeouts and structured server diagnostics. No ODBC bridge or native client required.</Description>
 	<PackageProjectUrl>https://github.com/justybase/JustyBase.NetezzaDriver</PackageProjectUrl>
 	<PackageReadmeFile>README.md</PackageReadmeFile>
@@ -16,7 +16,7 @@
 	<RepositoryUrl>https://github.com/justybase/JustyBase.NetezzaDriver</RepositoryUrl>
 	<Authors>Krzysztof Duśko</Authors>
 	<PackageTags>netezza;nps;ado.net;database;sql;driver;dotnet</PackageTags>
-	<PackageReleaseNotes>2.2.2 adds CancellationToken overloads to NzConnection.Meta catalog helpers, including object search and batch DDL reconstruction. Existing signatures remain available. Includes the 2.2.1 TLS security fix.</PackageReleaseNotes>
+	<PackageReleaseNotes>2.3.0 adds bulk-copy load-log diagnostics (NzBulkCopyResult, parsed warnings, log metadata and exception diagnostics), MaxErrors for partial loads with target-type-aware value formatting, NotifyAfter/RowsCopied with Abort, BulkCopyTimeout and bounded capture limits. Legacy int overloads keep their prior drain-only behavior unless MaxErrors is set. Includes fixes for target-typed BOOLEAN/DATE values, callback fault handling, actual RowsSent, quoted destination names and AOT-safe generated regex.</PackageReleaseNotes>
 	<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
 	 <!--<PackageLicenseFile>LICENSE</PackageLicenseFile>-->
 	<PackageRequireLicenseAcceptance>True</PackageRequireLicenseAcceptance>

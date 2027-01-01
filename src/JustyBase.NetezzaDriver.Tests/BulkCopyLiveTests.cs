@@ -626,6 +626,292 @@ public sealed class BulkCopyLiveTests
         Assert.Equal([1, 2], await ReadIdsAsync(connection, "CS_BULK_DT_RESULT", token));
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task MaxErrors_TargetTypedValuesLoad_BooleanDateNumericAndEncoding()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand(
+            "CREATE TEMP TABLE CS_BULK_MAXERR_TYPES (ID INT, FLAG BOOLEAN, D DATE, AMOUNT NUMERIC(18,4), NAME VARCHAR(10), CODE NVARCHAR(10))");
+        await cmd.ExecuteNonQueryAsync(token);
+
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_MAXERR_TYPES";
+        bulk.ColumnNames.Add("ID");
+        bulk.ColumnNames.Add("FLAG");
+        bulk.ColumnNames.Add("D");
+        bulk.ColumnNames.Add("AMOUNT");
+        bulk.ColumnNames.Add("NAME");
+        bulk.ColumnNames.Add("CODE");
+        bulk.MaxErrors = 5;
+
+        var result = await bulk.WriteToServerWithResultAsync(new object?[][]
+        {
+            [1, true, new DateTime(2026, 1, 2, 3, 4, 5), 1.5e-3, "abc", "zażółć"],
+            ["bad-id", false, new DateOnly(2026, 1, 2), 1.5m, "ok", "ok"],
+            [2, false, new DateTime(2026, 1, 2), 99.99m, "too-long-name", "ok"],
+        }, token);
+
+        Assert.Equal(3, result.RowsSent);
+        Assert.Equal(1, result.RowsInserted);
+        Assert.Equal(2, result.Rejected);
+        Assert.Equal(2, result.WarningCount);
+        Assert.Equal([2, 3], result.Warnings.Select(w => w.RowNumber).ToArray());
+
+        cmd.CommandText = "SELECT ID, FLAG, D, AMOUNT, NAME, CODE FROM CS_BULK_MAXERR_TYPES";
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal(1, reader.GetInt32(0));
+        Assert.True(reader.GetBoolean(1));
+        Assert.Equal(new DateTime(2026, 1, 2), reader.GetDateTime(2));
+        Assert.Equal(0.0015m, reader.GetDecimal(3));
+        Assert.Equal("abc", reader.GetString(4));
+        Assert.Equal("zażółć", reader.GetString(5));
+        Assert.False(await reader.ReadAsync(token));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task StreamingBulkWithMaxErrors_TargetTypedBooleanAndDateValuesLoad()
+    {
+        var token = TestContext.Current.CancellationToken;
+        static async IAsyncEnumerable<object?[]> Rows()
+        {
+            yield return [1, true, new DateTime(2026, 1, 2, 3, 4, 5)];
+            await Task.Yield();
+            yield return ["bad-id", false, new DateOnly(2026, 1, 2)];
+            yield return [2, false, new DateOnly(2026, 1, 2)];
+        }
+
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE CS_BULK_STREAM_TYPES (ID INT, FLAG BOOLEAN, D DATE)");
+        await cmd.ExecuteNonQueryAsync(token);
+
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_STREAM_TYPES";
+        bulk.ColumnNames.Add("ID");
+        bulk.ColumnNames.Add("FLAG");
+        bulk.ColumnNames.Add("D");
+        bulk.StreamingColumnWidths.Add(10);
+        bulk.StreamingColumnWidths.Add(5);
+        bulk.StreamingColumnWidths.Add(25);
+        bulk.MaxErrors = 5;
+
+        var result = await bulk.WriteToServerStreamingWithResultAsync(Rows(), token);
+
+        Assert.Equal(3, result.RowsSent);
+        Assert.Equal(2, result.RowsInserted);
+        Assert.Equal(1, result.Rejected);
+        Assert.Equal(1, result.WarningCount);
+        Assert.Equal(2, result.Warnings[0].RowNumber);
+
+        cmd.CommandText = "SELECT ID, FLAG, D FROM CS_BULK_STREAM_TYPES ORDER BY ID";
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal(1, reader.GetInt32(0));
+        Assert.True(reader.GetBoolean(1));
+        Assert.Equal(new DateTime(2026, 1, 2), reader.GetDateTime(2));
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal(2, reader.GetInt32(0));
+        Assert.False(reader.GetBoolean(1));
+        Assert.False(await reader.ReadAsync(token));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task StreamingBulkWithMaxErrors_SkipsTooWideValuesInsteadOfClientRejecting()
+    {
+        var token = TestContext.Current.CancellationToken;
+        static async IAsyncEnumerable<object?[]> Rows()
+        {
+            yield return ["ok"];
+            await Task.Yield();
+            yield return ["way-too-long"];
+            yield return ["yes"];
+        }
+
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE CS_BULK_STREAM_WIDTH (VAL VARCHAR(5))");
+        await cmd.ExecuteNonQueryAsync(token);
+
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_STREAM_WIDTH";
+        bulk.ColumnNames.Add("VAL");
+        bulk.StreamingColumnWidths.Add(5);
+        bulk.MaxErrors = 5;
+
+        var result = await bulk.WriteToServerStreamingWithResultAsync(Rows(), token);
+
+        Assert.Equal(3, result.RowsSent);
+        Assert.Equal(2, result.RowsInserted);
+        Assert.Equal(1, result.Rejected);
+        Assert.Equal(1, result.WarningCount);
+        Assert.Equal(2, result.Warnings[0].RowNumber);
+        cmd.CommandText = "SELECT VAL FROM CS_BULK_STREAM_WIDTH ORDER BY VAL";
+        await using var reader = await cmd.ExecuteReaderAsync(token);
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal("ok", reader.GetString(0));
+        Assert.True(await reader.ReadAsync(token));
+        Assert.Equal("yes", reader.GetString(0));
+        Assert.False(await reader.ReadAsync(token));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RowsCopiedHandlerException_FaultsConnectionAndRethrowsOriginal(bool streaming)
+    {
+        var token = TestContext.Current.CancellationToken;
+        static async IAsyncEnumerable<object?[]> Rows()
+        {
+            yield return [1, "a"];
+            await Task.Yield();
+            yield return [2, "b"];
+        }
+
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE CS_BULK_CALLBACK_ERR (ID INT, TXT NVARCHAR(20))");
+        await cmd.ExecuteNonQueryAsync(token);
+
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_CALLBACK_ERR";
+        if (streaming)
+        {
+            bulk.StreamingColumnWidths.Add(10);
+            bulk.StreamingColumnWidths.Add(20);
+        }
+        else
+        {
+            bulk.ColumnNames.Add("ID");
+            bulk.ColumnNames.Add("TXT");
+        }
+        bulk.NotifyAfter = 1;
+        bulk.RowsCopied += (_, _) => throw new InvalidOperationException("handler boom");
+
+        if (streaming)
+            await Assert.ThrowsAsync<InvalidOperationException>(() => bulk.WriteToServerAsync(Rows(), token));
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => bulk.WriteToServerWithResultAsync(new object?[][] { [1, "a"], [2, "b"] }, token));
+
+        Assert.Equal(ConnectionState.Closed, connection.State);
+        await connection.OpenAsync(token);
+        cmd.CommandText = "SELECT 42";
+        Assert.Equal(42, await cmd.ExecuteScalarAsync(token));
+    }
+
+    [Fact]
+    public void RowsCopiedHandlerException_SyncBufferedFaultsConnectionAndRethrowsOriginal()
+    {
+        using var connection = NewConnection();
+        connection.Open();
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE CS_BULK_CALLBACK_SYNC (ID INT)");
+        cmd.ExecuteNonQuery();
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_CALLBACK_SYNC";
+        bulk.ColumnNames.Add("ID");
+        bulk.NotifyAfter = 1;
+        bulk.RowsCopied += (_, _) => throw new InvalidOperationException("sync handler boom");
+
+        Assert.Throws<InvalidOperationException>(() =>
+            bulk.WriteToServerWithResult(new object?[][] { [1], [2] }));
+        Assert.Equal(ConnectionState.Closed, connection.State);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task StreamingProgressException_FaultsConnectionAndRethrowsOriginal()
+    {
+        var token = TestContext.Current.CancellationToken;
+        static async IAsyncEnumerable<object?[]> Rows()
+        {
+            yield return [1];
+            await Task.Yield();
+            yield return [2];
+        }
+
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE CS_BULK_PROGRESS_ERR (ID INT)");
+        await cmd.ExecuteNonQueryAsync(token);
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_PROGRESS_ERR";
+        bulk.StreamingColumnWidths.Add(10);
+        bulk.StreamingProgress = new ThrowingProgress();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => bulk.WriteToServerAsync(Rows(), token));
+        Assert.Equal(ConnectionState.Closed, connection.State);
+    }
+
+    [Fact]
+    public void BufferedFailure_RowsSentReflectsOnlyRowsActuallySent()
+    {
+        using var connection = NewConnection();
+        connection.Open();
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_MISSING_TABLE_FOR_ROWSENT";
+
+        var error = Assert.Throws<NetezzaException>(() => bulk.WriteToServerWithResult(new object?[][]
+        {
+            [1], [2], [3],
+        }));
+
+        Assert.Equal(0, error.RowsSent);
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task EmptyStreamWithMaxErrors_ReturnsEmptyResultWithoutCatalogLookup()
+    {
+        var token = TestContext.Current.CancellationToken;
+        static async IAsyncEnumerable<object?[]> EmptyRows()
+        {
+            await Task.Yield();
+            yield break;
+        }
+
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = "CS_BULK_MISSING_EMPTY_TABLE";
+        bulk.StreamingColumnWidths.Add(10);
+        bulk.MaxErrors = 1;
+
+        var result = await bulk.WriteToServerStreamingWithResultAsync(EmptyRows(), token);
+
+        Assert.Equal(0, result.RowsSent);
+        Assert.Equal(0, result.RowsInserted);
+        Assert.Empty(result.Warnings);
+        Assert.Equal(ConnectionState.Open, connection.State);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task MaxErrors_QuotedDestinationWithSurroundingWhitespaceResolvesCatalog()
+    {
+        var token = TestContext.Current.CancellationToken;
+        await using var connection = NewConnection();
+        await connection.OpenAsync(token);
+        using var cmd = connection.CreateCommand("CREATE TEMP TABLE \"CS_BULK_QUOTED_SPACE\" (ID INT, VAL VARCHAR(5))");
+        await cmd.ExecuteNonQueryAsync(token);
+
+        var bulk = connection.CreateBulkCopy();
+        bulk.DestinationTableName = " ADMIN . \"CS_BULK_QUOTED_SPACE\" ";
+        bulk.ColumnNames.Add("ID");
+        bulk.ColumnNames.Add("VAL");
+        bulk.MaxErrors = 5;
+
+        var result = await bulk.WriteToServerWithResultAsync(new object?[][]
+        {
+            [1, "ok"],
+            [2, "too-long"],
+        }, token);
+
+        Assert.Equal(2, result.RowsSent);
+        Assert.Equal(1, result.RowsInserted);
+        Assert.Equal(1, result.WarningCount);
+        Assert.Equal(2, result.Warnings[0].RowNumber);
+    }
+
     private static async Task<List<int>> ReadIdsAsync(NzConnection connection, string table, CancellationToken token)
     {
         var ids = new List<int>();
@@ -652,5 +938,10 @@ public sealed class BulkCopyLiveTests
     private sealed record FallbackText(string Value)
     {
         public override string ToString() => Value;
+    }
+
+    private sealed class ThrowingProgress : IProgress<int>
+    {
+        public void Report(int value) => throw new InvalidOperationException("progress boom");
     }
 }

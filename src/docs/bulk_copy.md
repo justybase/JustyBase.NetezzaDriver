@@ -224,23 +224,29 @@ bad-record `Warnings` (with `WarningCount` counting all of them, including ones
 past the capture cap) and per-file `Logs` metadata (kind: `.nzlog` / `.nzbad` /
 `.nzstats`, server file name, bytes, lines, truncation). Raw rejected-record
 contents are never retained. A failed load throws `NetezzaException` carrying
-the same `Warnings` and `RowsSent`.
+the same `Warnings` and `RowsSent` (the actual rows sent at the point of failure).
+The legacy `WriteToServer(...)` / `WriteToServerAsync(...)` overloads returning
+`int` keep the previous drain-only behavior (no capture, no parsing, no warning)
+unless `MaxErrors` is set; the `...WithResult` overloads always capture.
 
 Capture is bounded: `MaxCapturedWarnings` (default 1000) and
 `MaxCapturedLogBytes` (default 1 MiB per operation) cap what is kept in memory;
 payload past a cap is drained without decoding and reported as truncated. A
 structured `ILogger` warning (counts and sizes only, never log content) is
-written whenever a load receives server log payloads.
+written whenever a capture-enabled load receives server log payloads.
 
 `MaxErrors` (default: unset) opts into partial loads. When set, the driver reads
 the target column types from the catalog, sends them as the external definitions
 with `ENCODING 'internal'` (each column encoded per its type: UTF-8 for
 national/JSON text, the connection's `CharVarcharEncoding` for `CHAR`/`VARCHAR`),
-and appends `MAXERRORS MaxErrors + 1` — NPS fails the statement when the bad-row
+and appends `MAXERRORS MaxErrors + 1` - NPS fails the statement when the bad-row
 count reaches MAXERRORS, so up to `MaxErrors` bad rows are skipped and reported
-as warnings. Without `MaxErrors`, definitions and encoding are exactly as before.
-Values that cannot be encoded in a target column encoding use the row-by-row
-fallback in the buffered path (fail-fast there, as before).
+as warnings. Values are formatted for the target type: `BOOLEAN` values as `1`/`0`,
+`DateTime` for a `DATE` column as `yyyy-MM-dd`, and floating-point values for
+`NUMERIC`/`DECIMAL` columns without an exponent. Without `MaxErrors`, definitions
+and encoding are exactly as before. Values that cannot be encoded in a target
+column encoding use the row-by-row fallback in the buffered path (fail-fast
+there, as before).
 
 `NotifyAfter` (default 0 = off) and the `RowsCopied` event follow the other
 ADO.NET bulk-copy APIs: the event fires every time the cumulative processed-row
@@ -271,16 +277,18 @@ bulk operation.
   ordinary external-table SQL (literal load/unload paths and declared
   `LOGDIR` destinations). It does not change `NzBulkCopy`: rows still stream
   from memory under the generated marker, no local file is opened, and server
-  log payloads during a bulk transfer are captured (bounded) in memory instead
-  of written to files. The `ExternalTableTransfers = false` kill switch still
-  takes precedence.
+  log payloads during a capture-enabled bulk transfer are captured (bounded)
+  in memory instead of written to files; the legacy `int` overloads drain them
+  as before unless `MaxErrors` is set. The `ExternalTableTransfers = false`
+  kill switch still takes precedence.
 
 The generated statement names a one-off marker such as `NZ_BULK_<guid>` in
 `FROM EXTERNAL '<marker>'`. A load transfer is accepted only when the server
 echoes that marker; the rows then stream from memory, so bulk copy needs no
 `LocalDataDir` and opens no local file. A server unload request during a bulk
 copy is refused and faults the connection, and server log payloads are captured
-in memory (bounded; see [Result, warnings and notifications](#result-warnings-and-notifications))
+in memory for capture-enabled transfers (bounded; see
+[Result, warnings and notifications](#result-warnings-and-notifications))
 without creating files.
 
 The external-table transfer is a single server statement, so a load failure is
@@ -302,6 +310,7 @@ tokens apply to both paths.
   explicit widths or a bounded reader schema. Columns wider than 16,000
   characters need the buffered overload.
 - Server log payloads (`.nzlog` / `.nzbad` / `.nzstats`) are captured in memory
-  (bounded by `MaxCapturedWarnings` / `MaxCapturedLogBytes`) during a bulk
-  transfer instead of being written to files; raw rejected-record contents are
-  not retained. See [Result, warnings and notifications](#result-warnings-and-notifications).
+  (bounded by `MaxCapturedWarnings` / `MaxCapturedLogBytes`) during a
+  capture-enabled bulk transfer instead of being written to files; raw
+  rejected-record contents are not retained. See
+  [Result, warnings and notifications](#result-warnings-and-notifications).
